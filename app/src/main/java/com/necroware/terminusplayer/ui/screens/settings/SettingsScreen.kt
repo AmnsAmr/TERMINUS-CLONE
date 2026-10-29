@@ -38,6 +38,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.necroware.terminusplayer.ui.components.TerminalButton
+import com.necroware.terminusplayer.ui.components.TerminalButtonVariant
 import com.necroware.terminusplayer.data.updater.UpdateManifest
 import com.necroware.terminusplayer.data.updater.UpdateState
 import com.necroware.terminusplayer.BuildConfig
@@ -108,6 +110,7 @@ fun SettingsScreen(
     val importStatus by viewModel.importStatus.collectAsStateWithLifecycle()
     val downloadFolderError by viewModel.downloadFolderError.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val serverTestStatus by viewModel.serverTestStatus.collectAsStateWithLifecycle()
 
     val haptic = rememberTerminalHaptics(prefs.terminalHaptics)
     var expandedSections by remember { mutableStateOf(setOf<String>()) }
@@ -432,9 +435,11 @@ fun SettingsScreen(
                         serverUrl = prefs.serverUrl,
                         username = prefs.username,
                         password = prefs.password,
+                        serverTestStatus = serverTestStatus,
                         onSave = { url, user, pass ->
                             viewModel.setServerSettings(url, user, pass)
-                        }
+                        },
+                        onClearStatus = viewModel::clearServerTestStatus
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     ActionRow(label = "[ UPLOAD ]", sublabel = "Upload files to server", onClick = onNavigateToUpload)
@@ -1525,12 +1530,12 @@ private fun AppUpdateSection(
         // Dynamic State UI
         when (updateState) {
             is UpdateState.Idle -> {
-                Button(
+                TerminalButton(
+                    text = "CHECK FOR UPDATES",
                     onClick = onCheckForUpdates,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("[ CHECK FOR UPDATES ]")
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                    variant = TerminalButtonVariant.PRIMARY
+                )
             }
 
             is UpdateState.Checking -> {
@@ -1564,12 +1569,12 @@ private fun AppUpdateSection(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Button(
+                        TerminalButton(
+                            text = "CHECK AGAIN",
                             onClick = onCheckForUpdates,
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("[ CHECK AGAIN ]")
-                        }
+                            modifier = Modifier.align(Alignment.End),
+                            variant = TerminalButtonVariant.PRIMARY
+                        )
                     }
                 }
             }
@@ -1616,13 +1621,17 @@ private fun AppUpdateSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                         ) {
                             if (!updateState.isMandatory) {
-                                OutlinedButton(onClick = onDismissUpdate) {
-                                    Text("[ LATER ]")
-                                }
+                                TerminalButton(
+                                    text = "LATER",
+                                    onClick = onDismissUpdate,
+                                    variant = TerminalButtonVariant.SECONDARY
+                                )
                             }
-                            Button(onClick = { onStartDownload(updateState.manifest) }) {
-                                Text("[ DOWNLOAD & INSTALL ]")
-                            }
+                            TerminalButton(
+                                text = "DOWNLOAD & INSTALL",
+                                onClick = { onStartDownload(updateState.manifest) },
+                                variant = TerminalButtonVariant.SOLID
+                            )
                         }
                     }
                 }
@@ -1659,12 +1668,12 @@ private fun AppUpdateSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(
+                        TerminalButton(
+                            text = "CANCEL DOWNLOAD",
                             onClick = onCancelDownload,
+                            variant = TerminalButtonVariant.SECONDARY,
                             modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("[ CANCEL DOWNLOAD ]")
-                        }
+                        )
                     }
                 }
             }
@@ -1707,19 +1716,19 @@ private fun AppUpdateSection(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
                             )
-                            Button(
+                            TerminalButton(
+                                text = "ENABLE UNKNOWN APPS PERMISSION",
                                 onClick = { context.startActivity(onCreateUnknownSourcesIntent()) },
+                                variant = TerminalButtonVariant.SOLID,
                                 modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("[ ENABLE UNKNOWN APPS PERMISSION ]")
-                            }
+                            )
                         } else {
-                            Button(
+                            TerminalButton(
+                                text = "LAUNCH PACKAGE INSTALLER",
                                 onClick = { context.startActivity(onCreateInstallIntent(updateState.apkFile)) },
+                                variant = TerminalButtonVariant.SOLID,
                                 modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("[ LAUNCH PACKAGE INSTALLER ]")
-                            }
+                            )
                         }
                     }
                 }
@@ -1753,13 +1762,17 @@ private fun AppUpdateSection(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                         ) {
-                            OutlinedButton(onClick = onDismissUpdate) {
-                                Text("[ DISMISS ]")
-                            }
+                            TerminalButton(
+                                text = "DISMISS",
+                                onClick = onDismissUpdate,
+                                variant = TerminalButtonVariant.SECONDARY
+                            )
                             if (updateState.canRetry) {
-                                Button(onClick = onCheckForUpdates) {
-                                    Text("[ RETRY ]")
-                                }
+                                TerminalButton(
+                                    text = "RETRY",
+                                    onClick = onCheckForUpdates,
+                                    variant = TerminalButtonVariant.PRIMARY
+                                )
                             }
                         }
                     }
@@ -1791,29 +1804,31 @@ private fun AppUpdateSection(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    TextButton(
+                    TerminalButton(
+                        text = "USE DUCKDNS PRESET",
                         onClick = {
                             enteredUrl = com.necroware.terminusplayer.data.prefs.UserPreferencesRepository.PROPOSED_UPDATE_MANIFEST_URL
-                        }
-                    ) {
-                        Text("[ USE DUCKDNS PRESET ]")
-                    }
+                        },
+                        variant = TerminalButtonVariant.SECONDARY
+                    )
                 }
             },
             confirmButton = {
-                Button(
+                TerminalButton(
+                    text = "SAVE",
                     onClick = {
                         onSaveManifestUrl(enteredUrl)
                         showUrlDialog = false
-                    }
-                ) {
-                    Text("[ SAVE ]")
-                }
+                    },
+                    variant = TerminalButtonVariant.PRIMARY
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showUrlDialog = false }) {
-                    Text("[ CANCEL ]")
-                }
+                TerminalButton(
+                    text = "CANCEL",
+                    onClick = { showUrlDialog = false },
+                    variant = TerminalButtonVariant.SECONDARY
+                )
             }
         )
     }
@@ -1926,7 +1941,9 @@ private fun ServerSettingsSection(
     serverUrl: String,
     username: String,
     password: String,
-    onSave: (String, String, String) -> Unit
+    serverTestStatus: ServerTestStatus,
+    onSave: (String, String, String) -> Unit,
+    onClearStatus: () -> Unit
 ) {
     var url by remember { mutableStateOf(serverUrl) }
     var user by remember { mutableStateOf(username) }
@@ -1935,11 +1952,16 @@ private fun ServerSettingsSection(
     LaunchedEffect(username) { user = username }
     LaunchedEffect(password) { pass = password }
 
+    val isConnecting = serverTestStatus is ServerTestStatus.Testing
+
     TerminalBorder(modifier = Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = url,
-                onValueChange = { url = it },
+                onValueChange = {
+                    url = it
+                    if (serverTestStatus !is ServerTestStatus.Idle) onClearStatus()
+                },
                 label = { Text("Server URL") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -1951,7 +1973,10 @@ private fun ServerSettingsSection(
             )
             OutlinedTextField(
                 value = user,
-                onValueChange = { user = it },
+                onValueChange = {
+                    user = it
+                    if (serverTestStatus !is ServerTestStatus.Idle) onClearStatus()
+                },
                 label = { Text("Username") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -1962,7 +1987,10 @@ private fun ServerSettingsSection(
             )
             OutlinedTextField(
                 value = pass,
-                onValueChange = { pass = it },
+                onValueChange = {
+                    pass = it
+                    if (serverTestStatus !is ServerTestStatus.Idle) onClearStatus()
+                },
                 label = { Text("Password") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -1973,12 +2001,71 @@ private fun ServerSettingsSection(
                     unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             )
-            Button(
-                onClick = { onSave(url, user, pass) },
-                modifier = Modifier.align(Alignment.End)
-            ) {
-                Text("SAVE & SYNC")
+
+            // Diagnostic feedback section
+            when (serverTestStatus) {
+                is ServerTestStatus.Testing -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "> TESTING SERVER CONNECTION...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                is ServerTestStatus.Success -> {
+                    TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "> CONNECTION ESTABLISHED [OK]",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Latency: ${serverTestStatus.latencyMs}ms | API Version: v${serverTestStatus.version}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "> Background library synchronization initiated.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                }
+                is ServerTestStatus.Error -> {
+                    TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "> CONNECTION FAILED [ERROR]",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = serverTestStatus.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+                is ServerTestStatus.Idle -> {}
             }
+
+            TerminalButton(
+                text = if (isConnecting) "CONNECTING..." else "SAVE & SYNC",
+                onClick = { onSave(url, user, pass) },
+                enabled = !isConnecting,
+                variant = TerminalButtonVariant.PRIMARY,
+                modifier = Modifier.align(Alignment.End)
+            )
         }
     }
 }

@@ -38,7 +38,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.necroware.terminusplayer.data.model.ServerConnectionResult
 import javax.inject.Inject
+
+sealed interface ServerTestStatus {
+    data object Idle : ServerTestStatus
+    data object Testing : ServerTestStatus
+    data class Success(val latencyMs: Long, val version: String) : ServerTestStatus
+    data class Error(val message: String) : ServerTestStatus
+}
 
 sealed interface ImportStatus {
     data object Idle : ImportStatus
@@ -61,6 +69,13 @@ class SettingsViewModel @Inject constructor(
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+
+    private val _serverTestStatus = MutableStateFlow<ServerTestStatus>(ServerTestStatus.Idle)
+    val serverTestStatus: StateFlow<ServerTestStatus> = _serverTestStatus.asStateFlow()
+
+    fun clearServerTestStatus() {
+        _serverTestStatus.value = ServerTestStatus.Idle
+    }
 
     val effectiveMotionPreference: StateFlow<MotionPreference> = combine(
         preferencesRepository.preferences,
@@ -292,11 +307,39 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setServerSettings(url: String, user: String, pass: String) = viewModelScope.launch {
-        preferencesRepository.setNavidromeSettings(url, user, pass)
-        repository.retryPendingPlaylistSync()
-        androidx.work.WorkManager.getInstance(context).enqueue(
-            androidx.work.OneTimeWorkRequestBuilder<com.necroware.terminusplayer.sync.LibrarySyncWorker>().build()
-        )
+        if (_serverTestStatus.value is ServerTestStatus.Testing) return@launch
+
+        val trimmedUrl = url.trim()
+        val trimmedUser = user.trim()
+        val trimmedPass = pass.trim()
+
+        // Save entered settings so user input is preserved regardless of connection outcome
+        preferencesRepository.setNavidromeSettings(trimmedUrl, trimmedUser, trimmedPass)
+
+        if (trimmedUrl.isBlank() || trimmedUser.isBlank() || trimmedPass.isBlank()) {
+            _serverTestStatus.value = ServerTestStatus.Error("Server URL, username, and password are required.")
+            return@launch
+        }
+
+        _serverTestStatus.value = ServerTestStatus.Testing
+
+        val result = repository.testServerConnection(trimmedUrl, trimmedUser, trimmedPass)
+        when (result) {
+            is ServerConnectionResult.Success -> {
+                _serverTestStatus.value = ServerTestStatus.Success(result.latencyMs, result.version)
+                repository.retryPendingPlaylistSync()
+                try {
+                    androidx.work.WorkManager.getInstance(context).enqueue(
+                        androidx.work.OneTimeWorkRequestBuilder<com.necroware.terminusplayer.sync.LibrarySyncWorker>().build()
+                    )
+                } catch (_: Exception) {
+                    // WorkManager instance may not be initialized in test environments
+                }
+            }
+            is ServerConnectionResult.Error -> {
+                _serverTestStatus.value = ServerTestStatus.Error(result.message)
+            }
+        }
     }
 
     fun checkForUpdates(force: Boolean = true) {

@@ -24,6 +24,8 @@ interface MediaProvider {
 
     suspend fun getLyrics(remoteId: String): SyncedLyrics?
     suspend fun ping(): Long? = null
+    suspend fun testConnection(url: String, user: String, pass: String): com.necroware.terminusplayer.data.model.ServerConnectionResult =
+        com.necroware.terminusplayer.data.model.ServerConnectionResult.Error("Not supported by this provider")
 }
 
 class ProviderSyncException(

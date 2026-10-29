@@ -14,11 +14,18 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import java.io.IOException
 import android.os.SystemClock
+import okhttp3.OkHttpClient
+import com.squareup.moshi.Moshi
+import com.necroware.terminusplayer.data.model.ServerConnectionResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Singleton
 class NavidromeProvider @Inject constructor(
     private val apiService: SubsonicApiService,
-    private val prefsRepo: UserPreferencesRepository
+    private val prefsRepo: UserPreferencesRepository,
+    private val okHttpClient: OkHttpClient,
+    private val moshi: Moshi
 ) : MediaProvider {
 
     override val providerId: String = "navidrome"
@@ -244,6 +251,84 @@ class NavidromeProvider @Inject constructor(
             throw e
         } catch (e: Exception) {
             null
+        }
+    }
+
+    override suspend fun testConnection(url: String, user: String, pass: String): ServerConnectionResult = withContext(Dispatchers.IO) {
+        if (url.isBlank() || user.isBlank() || pass.isBlank()) {
+            return@withContext ServerConnectionResult.Error("Server URL, username, and password are required.")
+        }
+        val baseUrl = parseNavidromeBaseUrl(url)
+            ?: return@withContext ServerConnectionResult.Error("Invalid server URL format (expected http://... or https://...).")
+
+        val salt = newSubsonicSalt()
+        val token = buildSubsonicToken(pass, salt)
+
+        val pingUrl = baseUrl.newBuilder()
+            .addPathSegments("rest/ping")
+            .addQueryParameter("u", user)
+            .addQueryParameter("t", token)
+            .addQueryParameter("s", salt)
+            .addQueryParameter("v", "1.16.1")
+            .addQueryParameter("c", "Terminus")
+            .addQueryParameter("f", "json")
+            .build()
+
+        val request = okhttp3.Request.Builder()
+            .url(pingUrl)
+            .get()
+            .build()
+
+        val start = SystemClock.elapsedRealtime()
+        val response = try {
+            okHttpClient.newCall(request).execute()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.net.UnknownHostException) {
+            return@withContext ServerConnectionResult.Error("DNS resolution failed: Host could not be resolved.")
+        } catch (e: java.net.ConnectException) {
+            return@withContext ServerConnectionResult.Error("Connection refused: Host is unreachable or port is closed.")
+        } catch (e: java.net.SocketTimeoutException) {
+            return@withContext ServerConnectionResult.Error("Connection timed out: Server did not respond in time.")
+        } catch (e: javax.net.ssl.SSLException) {
+            return@withContext ServerConnectionResult.Error("SSL/TLS handshake failed: Verify certificate and protocol.")
+        } catch (e: IOException) {
+            return@withContext ServerConnectionResult.Error("Network error: ${e.message ?: "Failed to reach server."}")
+        } catch (e: Exception) {
+            return@withContext ServerConnectionResult.Error("Connection error: ${e.message ?: "Unexpected error."}")
+        }
+
+        val latencyMs = SystemClock.elapsedRealtime() - start
+
+        response.use { res ->
+            if (res.code == 404) {
+                return@withContext ServerConnectionResult.Error("HTTP 404: Endpoint not found. Ensure the URL points to a Subsonic/Navidrome server.")
+            }
+            if (res.code == 401 || res.code == 403) {
+                return@withContext ServerConnectionResult.Error("Authentication failed: HTTP ${res.code} Unauthorized.")
+            }
+            if (!res.isSuccessful) {
+                return@withContext ServerConnectionResult.Error("Server returned HTTP error ${res.code}.")
+            }
+
+            val bodyString = res.body?.string()
+                ?: return@withContext ServerConnectionResult.Error("Server returned an empty response.")
+
+            val adapter = moshi.adapter(com.necroware.terminusplayer.data.api.subsonic.model.SubsonicResponse::class.java)
+            val subsonicResponse = try {
+                adapter.fromJson(bodyString)
+            } catch (e: Exception) {
+                return@withContext ServerConnectionResult.Error("Failed to parse Subsonic response from server.")
+            } ?: return@withContext ServerConnectionResult.Error("Invalid response structure from server.")
+
+            val responseData = subsonicResponse.response
+            if (responseData.status == "ok") {
+                val version = responseData.version.ifBlank { "1.16.1" }
+                ServerConnectionResult.Success(latencyMs = latencyMs, version = version)
+            } else {
+                val errorMsg = responseData.error?.message ?: "Subsonic authentication error (code ${responseData.error?.code ?: "unknown"})"
+                ServerConnectionResult.Error("Authentication failed: $errorMsg")
+            }
         }
     }
 }
