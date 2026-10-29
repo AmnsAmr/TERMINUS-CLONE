@@ -16,7 +16,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 
-/** Terminal-style action/status label that never breaks its bracketed text across lines. */
+/** Terminal-style action/status label supporting clean text wrapping and customizable constraints. */
 @Composable
 fun TerminalActionText(
     text: String,
@@ -31,8 +31,8 @@ fun TerminalActionText(
     textAlign: TextAlign? = null,
     lineHeight: TextUnit = TextUnit.Unspecified,
     overflow: TextOverflow = TextOverflow.Ellipsis,
-    softWrap: Boolean = false,
-    maxLines: Int = 1,
+    softWrap: Boolean = true,
+    maxLines: Int = 2,
     minLines: Int = 1,
     onTextLayout: (TextLayoutResult) -> Unit = {},
     style: TextStyle = LocalTextStyle.current

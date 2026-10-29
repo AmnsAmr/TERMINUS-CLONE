@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -269,26 +267,34 @@ fun UpdateNotificationDialog(
         confirmButton = {
             when (updateState) {
                 is UpdateState.UpdateAvailable -> {
-                    Button(onClick = { onStartDownload(updateState.manifest) }) {
-                        Text("[ UPDATE NOW ]")
-                    }
+                    TerminalButton(
+                        text = "UPDATE NOW",
+                        onClick = { onStartDownload(updateState.manifest) },
+                        variant = TerminalButtonVariant.PRIMARY
+                    )
                 }
                 is UpdateState.ReadyToInstall -> {
                     if (!hasInstallPermission) {
-                        Button(onClick = onGrantPermission) {
-                            Text("[ GRANT PERMISSION ]")
-                        }
+                        TerminalButton(
+                            text = "GRANT PERMISSION",
+                            onClick = onGrantPermission,
+                            variant = TerminalButtonVariant.SOLID
+                        )
                     } else {
-                        Button(onClick = { onInstall(updateState.apkFile) }) {
-                            Text("[ INSTALL UPDATE ]")
-                        }
+                        TerminalButton(
+                            text = "INSTALL UPDATE",
+                            onClick = { onInstall(updateState.apkFile) },
+                            variant = TerminalButtonVariant.SOLID
+                        )
                     }
                 }
                 is UpdateState.Error -> {
                     if (updateState.canRetry) {
-                        Button(onClick = onRetry) {
-                            Text("[ RETRY ]")
-                        }
+                        TerminalButton(
+                            text = "RETRY",
+                            onClick = onRetry,
+                            variant = TerminalButtonVariant.PRIMARY
+                        )
                     }
                 }
                 else -> {}
@@ -298,27 +304,35 @@ fun UpdateNotificationDialog(
             when (updateState) {
                 is UpdateState.UpdateAvailable -> {
                     if (!updateState.isMandatory) {
-                        OutlinedButton(onClick = onDismiss) {
-                            Text("[ LATER ]")
-                        }
+                        TerminalButton(
+                            text = "LATER",
+                            onClick = onDismiss,
+                            variant = TerminalButtonVariant.SECONDARY
+                        )
                     }
                 }
                 is UpdateState.Downloading -> {
-                    OutlinedButton(onClick = onCancelDownload) {
-                        Text("[ CANCEL ]")
-                    }
+                    TerminalButton(
+                        text = "CANCEL",
+                        onClick = onCancelDownload,
+                        variant = TerminalButtonVariant.SECONDARY
+                    )
                 }
                 is UpdateState.ReadyToInstall -> {
                     if (!updateState.manifest.mandatory) {
-                        OutlinedButton(onClick = onDismiss) {
-                            Text("[ LATER ]")
-                        }
+                        TerminalButton(
+                            text = "LATER",
+                            onClick = onDismiss,
+                            variant = TerminalButtonVariant.SECONDARY
+                        )
                     }
                 }
                 is UpdateState.Error -> {
-                    OutlinedButton(onClick = onDismiss) {
-                        Text("[ CLOSE ]")
-                    }
+                    TerminalButton(
+                        text = "CLOSE",
+                        onClick = onDismiss,
+                        variant = TerminalButtonVariant.SECONDARY
+                    )
                 }
                 else -> {}
             }

@@ -1,12 +1,15 @@
 package com.necroware.terminusplayer.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.necroware.terminusplayer.data.prefs.ThemePresetId
 
 data class AppPalette(
@@ -50,6 +53,14 @@ private fun terminalColorScheme(preset: ThemePreset) = darkColorScheme(
     onError = preset.onAccent
 )
 
+val TerminusShapes = Shapes(
+    extraSmall = RoundedCornerShape(0.dp),
+    small = RoundedCornerShape(0.dp),
+    medium = RoundedCornerShape(0.dp),
+    large = RoundedCornerShape(0.dp),
+    extraLarge = RoundedCornerShape(0.dp)
+)
+
 @Composable
 fun TerminusTheme(
     preset: ThemePreset = themePresetById(ThemePresetId.TERMINAL),
@@ -65,6 +76,11 @@ fun TerminusTheme(
     }
     val colorScheme = remember(preset) { terminalColorScheme(preset) }
     CompositionLocalProvider(LocalAppPalette provides palette) {
-        MaterialTheme(colorScheme = colorScheme, typography = TerminusTypography, content = content)
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = TerminusTypography,
+            shapes = TerminusShapes,
+            content = content
+        )
     }
 }

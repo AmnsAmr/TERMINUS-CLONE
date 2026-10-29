@@ -35,6 +35,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import com.necroware.terminusplayer.ui.components.LocalTerminalCursorConfig
+import com.necroware.terminusplayer.ui.components.TerminalButton
+import com.necroware.terminusplayer.ui.components.TerminalButtonVariant
 import com.necroware.terminusplayer.ui.components.TerminalCursorConfig
 import com.necroware.terminusplayer.ui.navigation.TerminusNavGraph
 import com.necroware.terminusplayer.ui.theme.TerminusTheme
@@ -199,7 +201,11 @@ private fun NotificationPermissionGate(onGrant: () -> Unit, onContinue: () -> Un
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 16.dp)
         )
-        Button(onClick = onGrant) { Text("ENABLE NOTIFICATIONS") }
+        TerminalButton(
+            text = "ENABLE NOTIFICATIONS",
+            onClick = onGrant,
+            variant = TerminalButtonVariant.SOLID
+        )
         Text("CONTINUE WITHOUT", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp).clickable(onClick = onContinue))
     }
 }
@@ -224,8 +230,10 @@ private fun PermissionGate(onRequestPermission: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 16.dp)
         )
-        Button(onClick = onRequestPermission) {
-            Text("GRANT ACCESS")
-        }
+        TerminalButton(
+            text = "GRANT ACCESS",
+            onClick = onRequestPermission,
+            variant = TerminalButtonVariant.SOLID
+        )
     }
 }

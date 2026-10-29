@@ -1,6 +1,8 @@
 package com.necroware.terminusplayer.ui.screens.gapfinder
 
 import com.necroware.terminusplayer.ui.components.TerminalActionText
+import com.necroware.terminusplayer.ui.components.TerminalButton
+import com.necroware.terminusplayer.ui.components.TerminalButtonVariant
 import com.necroware.terminusplayer.ui.components.TerminalToggleButton
 
 import androidx.compose.foundation.clickable
@@ -81,9 +83,11 @@ fun GapFinderScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(onClick = { viewModel.updateSettings(s.enabled, thresholdStr.toFloatOrNull() ?: s.threshold) }) {
-                        Text("SAVE SETTINGS")
-                    }
+                    TerminalButton(
+                        text = "SAVE SETTINGS",
+                        onClick = { viewModel.updateSettings(s.enabled, thresholdStr.toFloatOrNull() ?: s.threshold) },
+                        variant = TerminalButtonVariant.PRIMARY
+                    )
                 }
             }
         } else {
@@ -100,9 +104,11 @@ fun GapFinderScreen(
                     Text("Progress: ${st.progress}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("Track: ${st.currentTrack ?: "None"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 }
-                Button(onClick = { viewModel.runGapFinder() }) {
-                    Text("RUN GAPFINDER")
-                }
+                TerminalButton(
+                    text = "RUN GAPFINDER",
+                    onClick = { viewModel.runGapFinder() },
+                    variant = TerminalButtonVariant.PRIMARY
+                )
             }
         }
 
