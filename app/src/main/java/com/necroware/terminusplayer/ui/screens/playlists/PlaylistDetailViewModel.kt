@@ -90,6 +90,7 @@ class PlaylistDetailViewModel @Inject constructor(
             val resolvedPlaylistId = remotePlaylistId?.let { "server:$it" } ?: playlistId
             if (resolvedPlaylistId != null) {
                 val cachedSongs = repository.getCachedSongsForPlaylist(resolvedPlaylistId)
+                val initialResolved = repository.resolveLocalMatchesForSongs(cachedSongs)
                 val name = repository.getPlaylistName(resolvedPlaylistId)
                 _uiState.value = PlaylistDetailUiState(
                     isLoading = cachedSongs.isEmpty(),
@@ -97,12 +98,12 @@ class PlaylistDetailViewModel @Inject constructor(
                     title = name,
                     currentPlaylistId = resolvedPlaylistId,
                     emptyMessage = "[ this playlist has no tracks ]",
-                    songs = cachedSongs,
+                    songs = initialResolved,
                     offlineAvailability = PlaylistOfflineAvailability.Checking
                 )
 
-                if (cachedSongs.isNotEmpty()) {
-                    checkOfflineAvailability(resolvedPlaylistId, cachedSongs, cachedSongs.size)
+                if (initialResolved.isNotEmpty()) {
+                    checkOfflineAvailability(resolvedPlaylistId, initialResolved, initialResolved.size)
                 }
                 viewModelScope.launch {
                     val serverSongs = try {
@@ -117,33 +118,42 @@ class PlaylistDetailViewModel @Inject constructor(
                     if (current.currentPlaylistId == resolvedPlaylistId) {
                         if (serverSongs != null && serverSongs.isNotEmpty()) {
                             val merged = mergeServerAndLocalSongs(cachedSongs, serverSongs)
+                            val resolvedMerged = repository.resolveLocalMatchesForSongs(merged)
                             _uiState.value = current.copy(
                                 isLoading = false,
-                                songs = merged,
+                                songs = resolvedMerged,
                                 isOnline = true,
                                 errorMessage = null
                             )
-                            checkOfflineAvailability(resolvedPlaylistId, merged, merged.size)
+                            checkOfflineAvailability(resolvedPlaylistId, resolvedMerged, resolvedMerged.size)
                         } else if (serverSongs == null) {
-                            val localOnly = cachedSongs.filter { song ->
+                            val resolvedSongs = repository.resolveLocalMatchesForSongs(cachedSongs)
+                            val localOnly = resolvedSongs.filter { song ->
                                 song.providerId == "local" || !song.downloadedUri.isNullOrBlank()
                             }
-                            val displaySongs = if (localOnly.isNotEmpty()) localOnly else cachedSongs
+                            val displaySongs = if (localOnly.isNotEmpty()) localOnly else resolvedSongs
+                            val emptyMsg = if (localOnly.isEmpty() && cachedSongs.isNotEmpty()) {
+                                "[ offline · no local tracks found for this playlist ]"
+                            } else {
+                                "[ this playlist has no tracks ]"
+                            }
                             _uiState.value = current.copy(
                                 isLoading = false,
                                 songs = displaySongs,
                                 isOnline = false,
-                                errorMessage = null
+                                errorMessage = null,
+                                emptyMessage = emptyMsg
                             )
                             checkOfflineAvailability(resolvedPlaylistId, displaySongs, displaySongs.size)
                         } else {
+                            val resolvedSongs = repository.resolveLocalMatchesForSongs(cachedSongs)
                             _uiState.value = current.copy(
                                 isLoading = false,
-                                songs = cachedSongs,
+                                songs = resolvedSongs,
                                 isOnline = true,
                                 errorMessage = null
                             )
-                            checkOfflineAvailability(resolvedPlaylistId, cachedSongs, cachedSongs.size)
+                            checkOfflineAvailability(resolvedPlaylistId, resolvedSongs, resolvedSongs.size)
                         }
                     }
                 }

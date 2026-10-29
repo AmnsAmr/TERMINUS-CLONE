@@ -1,5 +1,10 @@
 package com.necroware.terminusplayer.ui.screens.playlists
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.DialogProperties
+import com.necroware.terminusplayer.ui.components.TerminalButton
+import com.necroware.terminusplayer.ui.components.TerminalButtonVariant
 import com.necroware.terminusplayer.ui.components.PlaylistArt
 import com.necroware.terminusplayer.ui.components.TerminalActionText
 
@@ -258,8 +263,9 @@ fun PlaylistDetailScreen(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                     if (!state.isOnline) {
+                        val localCount = activeSongList.count { it.providerId == "local" || !it.downloadedUri.isNullOrBlank() }
                         Text(
-                            text = "[ OFFLINE · LOCAL TRACKS ONLY ]",
+                            text = if (localCount > 0) "[ OFFLINE · $localCount LOCAL TRACKS AVAILABLE ]" else "[ OFFLINE · NO LOCAL TRACKS FOUND ]",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.padding(top = 2.dp)
@@ -530,79 +536,122 @@ fun PlaylistDetailScreen(
         val unavailableSelectedCount = readyPlan?.unavailableSongIds?.count { it in selectedIds } ?: 0
         val serverSelectedCount = selectedSongs.count { it.providerId == "navidrome" || !it.navidromeId.isNullOrBlank() }
         val localSelectedCount = selectedSongs.count { it.providerId == "local" }
-        Dialog(onDismissRequest = { showBulkActions = false }) {
-            Box(Modifier.background(MaterialTheme.colorScheme.background)) {
+        Dialog(
+            onDismissRequest = { showBulkActions = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
                 TerminalBorder(Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text("BULK ACTIONS (${selectedSongs.size})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (readyPlan == null && serverSelectedCount > 0) {
-                                val availabilityMessage = when (val availability = state.offlineAvailability) {
-                                    PlaylistOfflineAvailability.Checking -> "Checking selected tracks' offline availability…"
-                                    is PlaylistOfflineAvailability.Failed -> "Offline check failed: ${availability.message}"
-                                    is PlaylistOfflineAvailability.Ready -> ""
-                                }
-                                Text(availabilityMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (state.offlineAvailability is PlaylistOfflineAvailability.Failed) {
-                                    TerminalActionText("[ RETRY CHECK ]", color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { viewModel.retryOfflineAvailability() })
-                                }
-                            } else if (readyPlan != null && missingSelectedCount > 0) {
-                                TerminalActionText(
-                                    "[ DOWNLOAD SELECTED ($missingSelectedCount MISSING) ]",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.clickable {
+                        Text(
+                            "BULK ACTIONS (${selectedSongs.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        // Status info section (separated from actionable buttons)
+                        if (readyPlan == null && serverSelectedCount > 0) {
+                            val availabilityMessage = when (val availability = state.offlineAvailability) {
+                                PlaylistOfflineAvailability.Checking -> "Checking selected tracks' offline availability…"
+                                is PlaylistOfflineAvailability.Failed -> "Offline check failed: ${availability.message}"
+                                is PlaylistOfflineAvailability.Ready -> ""
+                            }
+                            if (availabilityMessage.isNotBlank()) {
+                                Text(
+                                    text = "> Status: $availabilityMessage",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (readyPlan != null && serverSelectedCount > 0 && unavailableSelectedCount > 0) {
+                            Text(
+                                text = "> Status: $unavailableSelectedCount track(s) unavailable on server.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else if (readyPlan != null && serverSelectedCount > 0 && missingSelectedCount == 0) {
+                            Text(
+                                text = "> Status: All selected server tracks are already offline.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+
+                        // Actionable buttons
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (state.offlineAvailability is PlaylistOfflineAvailability.Failed) {
+                                TerminalButton(
+                                    text = "RETRY CHECK",
+                                    onClick = { viewModel.retryOfflineAvailability() },
+                                    variant = TerminalButtonVariant.PRIMARY,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (readyPlan != null && missingSelectedCount > 0) {
+                                TerminalButton(
+                                    text = "DOWNLOAD MISSING ($missingSelectedCount)",
+                                    onClick = {
                                         viewModel.downloadSelected(selectedSongs)
                                         selectedSongIds = emptySet()
                                         showBulkActions = false
-                                    }
-                                )
-                            } else if (readyPlan != null && serverSelectedCount > 0 && unavailableSelectedCount > 0) {
-                                TerminalActionText(
-                                    "[ $unavailableSelectedCount SELECTED TRACKS UNAVAILABLE ]",
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            } else if (readyPlan != null && serverSelectedCount > 0) {
-                                TerminalActionText(
-                                    "[ SELECTED SERVER TRACKS ARE OFFLINE ]",
-                                    color = MaterialTheme.colorScheme.tertiary
+                                    },
+                                    variant = TerminalButtonVariant.PRIMARY,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                             if (localSelectedCount > 0) {
-                                TerminalActionText(
-                                    "[ UPLOAD SELECTED ($localSelectedCount LOCAL) ]",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.clickable {
+                                TerminalButton(
+                                    text = "UPLOAD LOCAL ($localSelectedCount)",
+                                    onClick = {
                                         viewModel.uploadSelected(selectedSongs)
                                         selectedSongIds = emptySet()
                                         showBulkActions = false
-                                    }
+                                    },
+                                    variant = TerminalButtonVariant.SECONDARY,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                             if (playlists.any { it.id != state.currentPlaylistId }) {
-                                TerminalActionText(
-                                    "[ ADD SELECTED TO PLAYLIST ]",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.clickable { showBulkPlaylistPicker = true; showBulkActions = false }
+                                TerminalButton(
+                                    text = "ADD TO PLAYLIST",
+                                    onClick = {
+                                        showBulkPlaylistPicker = true
+                                        showBulkActions = false
+                                    },
+                                    variant = TerminalButtonVariant.PRIMARY,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                             if (state.currentPlaylistId != null) {
-                                TerminalActionText(
-                                    "[ REMOVE SELECTED FROM PLAYLIST ]",
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.clickable {
+                                TerminalButton(
+                                    text = "REMOVE FROM PLAYLIST",
+                                    onClick = {
                                         viewModel.removeSongsFromCurrentPlaylist(selectedSongs.map { it.id })
                                         selectedSongIds = emptySet()
                                         showBulkActions = false
-                                    }
+                                    },
+                                    variant = TerminalButtonVariant.DANGER,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
-                        TerminalActionText("[ CANCEL ]", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End).clickable { showBulkActions = false }.padding(8.dp))
+
+                        TerminalButton(
+                            text = "CANCEL",
+                            onClick = { showBulkActions = false },
+                            variant = TerminalButtonVariant.SECONDARY,
+                            modifier = Modifier.align(Alignment.End)
+                        )
                     }
                 }
             }
@@ -611,32 +660,56 @@ fun PlaylistDetailScreen(
 
     if (showBulkPlaylistPicker) {
         val availablePlaylists = playlists.filter { it.id != state.currentPlaylistId }
-        Dialog(onDismissRequest = { showBulkPlaylistPicker = false }) {
-            Box(Modifier.background(MaterialTheme.colorScheme.background)) {
+        Dialog(
+            onDismissRequest = { showBulkPlaylistPicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
                 TerminalBorder(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("ADD ${selectedIds.size} TRACKS TO PLAYLIST", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "ADD ${selectedIds.size} TRACKS TO PLAYLIST",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         if (availablePlaylists.isEmpty()) {
-                            Text("No other playlists are available.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "No other playlists are available.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         } else {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.height(240.dp)) {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.height(240.dp)
+                            ) {
                                 items(availablePlaylists, key = { it.id }, contentType = { "available_playlist" }) { playlist ->
-                                    TerminalActionText(
-                                        "[ ${playlist.name} ]",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth().clickable {
+                                    TerminalButton(
+                                        text = playlist.name,
+                                        onClick = {
                                             viewModel.addSongsToPlaylist(playlist.id, sortedSongs.filter { it.id in selectedIds }.map { it.id })
                                             selectedSongIds = emptySet()
                                             showBulkPlaylistPicker = false
-                                        }.padding(vertical = 10.dp)
+                                        },
+                                        variant = TerminalButtonVariant.SECONDARY,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
                         }
-                        TerminalActionText("[ CANCEL ]", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End).clickable { showBulkPlaylistPicker = false }.padding(8.dp))
+                        TerminalButton(
+                            text = "CANCEL",
+                            onClick = { showBulkPlaylistPicker = false },
+                            variant = TerminalButtonVariant.SECONDARY,
+                            modifier = Modifier.align(Alignment.End)
+                        )
                     }
                 }
             }

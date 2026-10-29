@@ -28,6 +28,7 @@ import com.necroware.terminusplayer.data.model.Album
 import com.necroware.terminusplayer.data.model.Artist
 import com.necroware.terminusplayer.data.model.Playlist
 import com.necroware.terminusplayer.data.model.PlaylistAccountInfo
+import com.necroware.terminusplayer.data.model.ServerConnectionResult
 import com.necroware.terminusplayer.data.model.GenreMix
 import com.necroware.terminusplayer.data.model.collapseExplicitlyLinkedSongs
 import com.necroware.terminusplayer.data.model.Song
@@ -38,6 +39,8 @@ import com.necroware.terminusplayer.data.model.resolveTrackPlaybackUri
 import com.necroware.terminusplayer.data.model.buildPlaylistDownloadPlan
 import com.necroware.terminusplayer.data.model.playlistDownloadLookupKeys
 import com.necroware.terminusplayer.data.model.sqliteQueryBatches
+import com.necroware.terminusplayer.data.model.offlineTrackKey
+import com.necroware.terminusplayer.data.model.resolveOfflineSongMatches
 import com.necroware.terminusplayer.data.model.normalizeGenreKey
 import com.necroware.terminusplayer.data.model.parseGenreTags
 import com.necroware.terminusplayer.util.matchM3uEntryToSong
@@ -1667,9 +1670,6 @@ class MusicRepository @Inject constructor(
         false
     }
 
-    private fun offlineTrackKey(title: String, artist: String) =
-        "${title.trim().lowercase()}|${artist.trim().lowercase()}"
-
     private fun playlistContentSignature(songIds: List<String>): String =
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(songIds.joinToString("\u0000").toByteArray(Charsets.UTF_8))
@@ -2275,6 +2275,47 @@ class MusicRepository @Inject constructor(
     }
 
     suspend fun pingServer(): Long? = providers["navidrome"]?.ping()
+
+    suspend fun resolveLocalMatchesForSongs(songs: List<Song>): List<Song> = withContext(Dispatchers.IO) {
+        if (songs.isEmpty()) return@withContext emptyList()
+
+        val unresolvedSongs = songs.filter { song ->
+            val hasLocalProvider = song.providerId == "local" && isReadableUri(song.uriString)
+            val hasDownload = !song.downloadedUri.isNullOrBlank() && song.downloadedUri.let(Uri::parse).let(::isReadableDownload)
+            !hasLocalProvider && !hasDownload
+        }
+
+        if (unresolvedSongs.isEmpty()) {
+            return@withContext songs
+        }
+
+        val lookupKeys = playlistDownloadLookupKeys(unresolvedSongs)
+        val mappedLocalEntities = sqliteQueryBatches(lookupKeys.navidromeIds)
+            .flatMap { songDao.getLocalSongsByNavidromeIds(it) }
+        val titleCandidates = sqliteQueryBatches(lookupKeys.titles)
+            .flatMap { songDao.getLocalSongsByTitles(it) }
+
+        val localEntities = (mappedLocalEntities + titleCandidates).distinctBy { it.remoteId }
+            .filter { isReadableUri(it.uriString) }
+
+        val likedIds = likedSongDao.observeLikedIds().first().toHashSet()
+
+        resolveOfflineSongMatches(
+            songs = songs,
+            localEntities = localEntities,
+            likedSongIds = likedIds,
+            isAlreadyPlayable = { s: Song ->
+                (s.providerId == "local" && isReadableUri(s.uriString)) ||
+                (s.downloadedUri?.let(Uri::parse)?.let(::isReadableDownload) == true)
+            }
+        )
+    }
+
+    suspend fun testServerConnection(url: String, user: String, pass: String): ServerConnectionResult {
+        val navidromeProvider = providers["navidrome"]
+        return navidromeProvider?.testConnection(url, user, pass)
+            ?: ServerConnectionResult.Error("Navidrome provider is unavailable.")
+    }
 }
 
 fun SongEntity.toSong(isLiked: Boolean = false): Song = Song(
