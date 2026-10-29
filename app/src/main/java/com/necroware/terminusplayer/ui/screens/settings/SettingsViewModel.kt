@@ -19,6 +19,11 @@ import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.prefs.SystemPowerSaverState
 import com.necroware.terminusplayer.data.prefs.effectiveMotionPreference as resolveMotionPreference
 import com.necroware.terminusplayer.data.repository.MusicRepository
+import com.necroware.terminusplayer.data.updater.AppUpdateRepository
+import com.necroware.terminusplayer.data.updater.UpdateManifest
+import com.necroware.terminusplayer.data.updater.UpdateState
+import java.io.File
+import android.content.Intent
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,8 +53,11 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: MusicRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    powerSaverState: SystemPowerSaverState
+    powerSaverState: SystemPowerSaverState,
+    private val updateRepository: AppUpdateRepository
 ) : ViewModel() {
+
+    val updateState: StateFlow<UpdateState> = updateRepository.updateState
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
@@ -290,6 +298,40 @@ class SettingsViewModel @Inject constructor(
             androidx.work.OneTimeWorkRequestBuilder<com.necroware.terminusplayer.sync.LibrarySyncWorker>().build()
         )
     }
+
+    fun checkForUpdates(force: Boolean = true) {
+        viewModelScope.launch {
+            updateRepository.checkForUpdate(force = force)
+        }
+    }
+
+    fun startUpdateDownload(manifest: UpdateManifest) {
+        viewModelScope.launch {
+            updateRepository.startDownload(manifest)
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateRepository.cancelDownload()
+    }
+
+    fun dismissUpdate() {
+        updateRepository.dismissUpdate()
+    }
+
+    fun setUpdateManifestUrl(url: String) = viewModelScope.launch {
+        preferencesRepository.setUpdateManifestUrl(url)
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setAutoCheckUpdates(enabled)
+    }
+
+    fun canRequestPackageInstalls(): Boolean = updateRepository.canRequestPackageInstalls()
+
+    fun createInstallIntent(apkFile: File): Intent = updateRepository.createInstallIntent(apkFile)
+
+    fun createUnknownAppSourcesIntent(): Intent = updateRepository.createUnknownAppSourcesIntent()
 
     private fun displayNameFor(uri: Uri): String {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

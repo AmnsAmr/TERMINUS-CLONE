@@ -75,6 +75,9 @@ private object Keys {
     val DOWNLOAD_MAX_BIT_RATE = intPreferencesKey("download_max_bit_rate")
     val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
     val TRANSFERS_PAUSED = booleanPreferencesKey("transfers_paused")
+    val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
+    val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+    val LAST_UPDATE_CHECK_TIMESTAMP = longPreferencesKey("last_update_check_timestamp")
 }
 
 private fun eqBandKey(index: Int) = intPreferencesKey("${Keys.EQ_BAND_PREFIX}$index")
@@ -552,7 +555,10 @@ class UserPreferencesRepository @Inject constructor(
             hasSetupDefaultExcludes = this[Keys.HAS_SETUP_DEFAULT_EXCLUDES] ?: false,
             maxBitRate = maxBitRate,
             downloadMaxBitRate = downloadMaxBitRate,
-            downloadFolderUri = this[Keys.DOWNLOAD_FOLDER_URI]
+            downloadFolderUri = this[Keys.DOWNLOAD_FOLDER_URI],
+            updateManifestUrl = this[Keys.UPDATE_MANIFEST_URL] ?: "",
+            autoCheckUpdates = this[Keys.AUTO_CHECK_UPDATES] ?: false,
+            lastUpdateCheckTimestamp = this[Keys.LAST_UPDATE_CHECK_TIMESTAMP] ?: 0L
         )
     }
 
@@ -620,5 +626,21 @@ class UserPreferencesRepository @Inject constructor(
             if (uri.isNullOrBlank()) prefs.remove(Keys.DOWNLOAD_FOLDER_URI)
             else prefs[Keys.DOWNLOAD_FOLDER_URI] = uri
         }
+    }
+
+    suspend fun setUpdateManifestUrl(url: String) {
+        dataStore.edit { it[Keys.UPDATE_MANIFEST_URL] = url.trim() }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setLastUpdateCheckTimestamp(timestampMs: Long) {
+        dataStore.edit { it[Keys.LAST_UPDATE_CHECK_TIMESTAMP] = timestampMs }
+    }
+
+    companion object {
+        const val PROPOSED_UPDATE_MANIFEST_URL = "https://dreamgambit-music.duckdns.org/terminus/latest.json"
     }
 }

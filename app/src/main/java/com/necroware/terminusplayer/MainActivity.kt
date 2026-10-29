@@ -128,6 +128,39 @@ class MainActivity : ComponentActivity() {
                                 motionPreference = motionPreference,
                                 onInitialContentReady = { initialContentReady.set(true) }
                             )
+
+                            val updateState by activityViewModel.updateState.collectAsStateWithLifecycle()
+                            val activeManifest by activityViewModel.activeManifest.collectAsStateWithLifecycle()
+                            val isUpdateDialogDismissed by activityViewModel.isUpdateDialogDismissed.collectAsStateWithLifecycle()
+                            val hasActiveUpdateFlow by activityViewModel.hasActiveUpdateFlow.collectAsStateWithLifecycle()
+
+                            val shouldShowDialog = !isUpdateDialogDismissed && when (updateState) {
+                                is com.necroware.terminusplayer.data.updater.UpdateState.UpdateAvailable,
+                                is com.necroware.terminusplayer.data.updater.UpdateState.Downloading,
+                                is com.necroware.terminusplayer.data.updater.UpdateState.Verifying,
+                                is com.necroware.terminusplayer.data.updater.UpdateState.ReadyToInstall,
+                                is com.necroware.terminusplayer.data.updater.UpdateState.Installing -> true
+                                is com.necroware.terminusplayer.data.updater.UpdateState.Error -> hasActiveUpdateFlow
+                                else -> false
+                            }
+
+                            if (shouldShowDialog) {
+                                com.necroware.terminusplayer.ui.components.UpdateNotificationDialog(
+                                    updateState = updateState,
+                                    activeManifest = activeManifest,
+                                    onStartDownload = { manifest -> activityViewModel.startUpdateDownload(manifest) },
+                                    onCancelDownload = { activityViewModel.cancelUpdateDownload() },
+                                    onDismiss = { activityViewModel.dismissUpdateDialog() },
+                                    onInstall = { apkFile ->
+                                        startActivity(activityViewModel.createInstallIntent(apkFile))
+                                    },
+                                    onGrantPermission = {
+                                        startActivity(activityViewModel.createUnknownAppSourcesIntent())
+                                    },
+                                    canRequestPackageInstalls = { activityViewModel.canRequestPackageInstalls() },
+                                    onRetry = { activityViewModel.retryUpdateDownload() }
+                                )
+                            }
                         } else if (!hasEssentialPermission) {
                             SideEffect { initialContentReady.set(true) }
                             PermissionGate(onRequestPermission = {

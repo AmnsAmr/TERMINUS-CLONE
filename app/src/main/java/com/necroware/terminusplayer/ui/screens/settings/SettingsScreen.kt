@@ -30,12 +30,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.necroware.terminusplayer.data.updater.UpdateManifest
+import com.necroware.terminusplayer.data.updater.UpdateState
+import com.necroware.terminusplayer.BuildConfig
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -101,6 +107,7 @@ fun SettingsScreen(
     val effectiveMotionPreference by viewModel.effectiveMotionPreference.collectAsStateWithLifecycle()
     val importStatus by viewModel.importStatus.collectAsStateWithLifecycle()
     val downloadFolderError by viewModel.downloadFolderError.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val haptic = rememberTerminalHaptics(prefs.terminalHaptics)
     var expandedSections by remember { mutableStateOf(setOf<String>()) }
@@ -524,6 +531,31 @@ fun SettingsScreen(
                 PerformanceModeSection(
                     selected = prefs.performanceMode,
                     onSelect = viewModel::setPerformanceMode
+                )
+            }
+        ),
+        SettingItemDef(
+            id = "APP_UPDATES",
+            category = SettingsCategory.SYSTEM,
+            symbol = "^",
+            label = "SOFTWARE UPDATE",
+            sublabel = "OTA package update & release integrity check",
+            keywords = listOf("update", "version", "apk", "ota", "release", "upgrade", "download", "manifest", "install"),
+            badge = "v${BuildConfig.VERSION_NAME}",
+            content = {
+                AppUpdateSection(
+                    updateState = updateState,
+                    manifestUrl = prefs.updateManifestUrl,
+                    autoCheckEnabled = prefs.autoCheckUpdates,
+                    onCheckForUpdates = { viewModel.checkForUpdates(force = true) },
+                    onStartDownload = viewModel::startUpdateDownload,
+                    onCancelDownload = viewModel::cancelUpdateDownload,
+                    onDismissUpdate = viewModel::dismissUpdate,
+                    onSaveManifestUrl = viewModel::setUpdateManifestUrl,
+                    onAutoCheckChange = viewModel::setAutoCheckUpdates,
+                    canRequestPackageInstalls = viewModel::canRequestPackageInstalls,
+                    onCreateInstallIntent = viewModel::createInstallIntent,
+                    onCreateUnknownSourcesIntent = viewModel::createUnknownAppSourcesIntent
                 )
             }
         )
@@ -1413,6 +1445,377 @@ private fun PerformanceModeSection(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppUpdateSection(
+    updateState: UpdateState,
+    manifestUrl: String,
+    autoCheckEnabled: Boolean,
+    onCheckForUpdates: () -> Unit,
+    onStartDownload: (UpdateManifest) -> Unit,
+    onCancelDownload: () -> Unit,
+    onDismissUpdate: () -> Unit,
+    onSaveManifestUrl: (String) -> Unit,
+    onAutoCheckChange: (Boolean) -> Unit,
+    canRequestPackageInstalls: () -> Boolean,
+    onCreateInstallIntent: (File) -> Intent,
+    onCreateUnknownSourcesIntent: () -> Intent
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var showUrlDialog by remember { mutableStateOf(false) }
+    var enteredUrl by remember(manifestUrl, showUrlDialog) { mutableStateOf(manifestUrl) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // App version info card
+        TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "CURRENT BUILD: v${BuildConfig.VERSION_NAME} (CODE ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "TARGET SDK: 34 (ANDROID 14) // MIN SDK: 29",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Endpoint config card
+        TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "MANIFEST ENDPOINT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = if (manifestUrl.isNotBlank()) manifestUrl else "[ NOT CONFIGURED ]",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (manifestUrl.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { showUrlDialog = true }) {
+                        Text(if (manifestUrl.isNotBlank()) "[ EDIT ENDPOINT ]" else "[ CONFIGURE ENDPOINT ]")
+                    }
+                }
+            }
+        }
+
+        // Auto-check toggle
+        ToggleRow(
+            label = "Check updates on launch",
+            sublabel = "Query manifest server automatically when app starts",
+            checked = autoCheckEnabled,
+            onCheckedChange = onAutoCheckChange
+        )
+
+        // Dynamic State UI
+        when (updateState) {
+            is UpdateState.Idle -> {
+                Button(
+                    onClick = onCheckForUpdates,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("[ CHECK FOR UPDATES ]")
+                }
+            }
+
+            is UpdateState.Checking -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "> QUERYING UPDATE MANIFEST...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            is UpdateState.UpToDate -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "> TERMINUS IS UP TO DATE",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Installed build v${updateState.installedVersionName} (code ${updateState.installedVersionCode}) matches or exceeds remote release.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onCheckForUpdates,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("[ CHECK AGAIN ]")
+                        }
+                    }
+                }
+            }
+
+            is UpdateState.UpdateAvailable -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "> UPDATE AVAILABLE: v${updateState.manifest.versionName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (updateState.isMandatory) "[ MANDATORY ]" else "[ OPTIONAL ]",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (updateState.isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Text(
+                            text = "Remote version code: ${updateState.manifest.versionCode}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!updateState.manifest.changelog.isNullOrBlank()) {
+                            Text(
+                                text = "CHANGELOG:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = updateState.manifest.changelog,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            if (!updateState.isMandatory) {
+                                OutlinedButton(onClick = onDismissUpdate) {
+                                    Text("[ LATER ]")
+                                }
+                            }
+                            Button(onClick = { onStartDownload(updateState.manifest) }) {
+                                Text("[ DOWNLOAD & INSTALL ]")
+                            }
+                        }
+                    }
+                }
+            }
+
+            is UpdateState.Downloading -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "> DOWNLOADING RELEASE APK...",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        val fraction = updateState.progressFraction
+                        if (fraction != null) {
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            val percent = (fraction * 100).roundToInt()
+                            val mbRead = "%.1f".format(updateState.bytesRead / 1_048_576.0)
+                            val mbTotal = updateState.totalBytes?.let { "%.1f".format(it / 1_048_576.0) } ?: "?"
+                            Text(
+                                text = "PROGRESS: $percent% ($mbRead MB / $mbTotal MB)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            val mbRead = "%.1f".format(updateState.bytesRead / 1_048_576.0)
+                            Text(
+                                text = "TRANSFERRED: $mbRead MB (Total size unknown)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCancelDownload,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("[ CANCEL DOWNLOAD ]")
+                        }
+                    }
+                }
+            }
+
+            is UpdateState.Verifying -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "> VERIFYING SHA-256 INTEGRITY & SIGNATURES...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            is UpdateState.ReadyToInstall -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "> APK VERIFIED & READY FOR INSTALLATION",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Release: terminus-v${updateState.manifest.versionCode}.apk (${updateState.apkFile.length() / 1024} KB)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val canInstall = canRequestPackageInstalls()
+                        if (!canInstall) {
+                            Text(
+                                text = "PERMISSION REQUIRED: Android requires permission to install apps from this source.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(
+                                onClick = { context.startActivity(onCreateUnknownSourcesIntent()) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("[ ENABLE UNKNOWN APPS PERMISSION ]")
+                            }
+                        } else {
+                            Button(
+                                onClick = { context.startActivity(onCreateInstallIntent(updateState.apkFile)) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("[ LAUNCH PACKAGE INSTALLER ]")
+                            }
+                        }
+                    }
+                }
+            }
+
+            is UpdateState.Installing -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "> HANDING OFF TO ANDROID PACKAGE INSTALLER...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            is UpdateState.Error -> {
+                TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "> UPDATE ERROR",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = updateState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            OutlinedButton(onClick = onDismissUpdate) {
+                                Text("[ DISMISS ]")
+                            }
+                            if (updateState.canRetry) {
+                                Button(onClick = onCheckForUpdates) {
+                                    Text("[ RETRY ]")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showUrlDialog) {
+        AlertDialog(
+            onDismissRequest = { showUrlDialog = false },
+            title = {
+                Text(
+                    text = "CONFIGURE UPDATE ENDPOINT",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.titleSmall
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter the HTTPS URL pointing to the latest.json release manifest:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = enteredUrl,
+                        onValueChange = { enteredUrl = it },
+                        label = { Text("MANIFEST URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = {
+                            enteredUrl = com.necroware.terminusplayer.data.prefs.UserPreferencesRepository.PROPOSED_UPDATE_MANIFEST_URL
+                        }
+                    ) {
+                        Text("[ USE DUCKDNS PRESET ]")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveManifestUrl(enteredUrl)
+                        showUrlDialog = false
+                    }
+                ) {
+                    Text("[ SAVE ]")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUrlDialog = false }) {
+                    Text("[ CANCEL ]")
+                }
+            }
+        )
     }
 }
 

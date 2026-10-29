@@ -14,9 +14,17 @@ import com.necroware.terminusplayer.data.prefs.SystemPowerSaverState
 import com.necroware.terminusplayer.data.prefs.effectiveMotionPreference as resolveMotionPreference
 import com.necroware.terminusplayer.data.prefs.shouldDeferOptionalWork
 import com.necroware.terminusplayer.data.repository.MusicRepository
+import com.necroware.terminusplayer.data.updater.AppUpdateRepository
+import com.necroware.terminusplayer.data.updater.UpdateManifest
+import com.necroware.terminusplayer.data.updater.UpdateState
+import android.content.Intent
+import java.io.File
+import kotlinx.coroutines.flow.first
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -37,13 +45,80 @@ class MainActivityViewModel @Inject constructor(
     preferencesRepository: UserPreferencesRepository,
     powerSaverState: SystemPowerSaverState,
     uploadQueueManager: com.necroware.terminusplayer.data.repository.UploadQueueManager,
-    musicRepository: MusicRepository
+    musicRepository: MusicRepository,
+    private val updateRepository: AppUpdateRepository
 ) : ViewModel() {
+
+    val updateState: StateFlow<UpdateState> = updateRepository.updateState
+
+    private val _isUpdateDialogDismissed = MutableStateFlow(false)
+    val isUpdateDialogDismissed: StateFlow<Boolean> = _isUpdateDialogDismissed.asStateFlow()
+
+    private val _activeManifest = MutableStateFlow<UpdateManifest?>(null)
+    val activeManifest: StateFlow<UpdateManifest?> = _activeManifest.asStateFlow()
+
+    private val _hasActiveUpdateFlow = MutableStateFlow(false)
+    val hasActiveUpdateFlow: StateFlow<Boolean> = _hasActiveUpdateFlow.asStateFlow()
+
+    fun dismissUpdateDialog() {
+        _isUpdateDialogDismissed.value = true
+        _hasActiveUpdateFlow.value = false
+        updateRepository.dismissUpdate()
+    }
+
+    fun dismissUpdate() {
+        dismissUpdateDialog()
+    }
+
+    fun startUpdateDownload(manifest: UpdateManifest) {
+        _isUpdateDialogDismissed.value = false
+        _hasActiveUpdateFlow.value = true
+        _activeManifest.value = manifest
+        viewModelScope.launch {
+            updateRepository.startDownload(manifest)
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateRepository.cancelDownload()
+        _hasActiveUpdateFlow.value = false
+    }
+
+    fun retryUpdateDownload() {
+        val manifest = _activeManifest.value ?: return
+        startUpdateDownload(manifest)
+    }
+
+    fun canRequestPackageInstalls(): Boolean = updateRepository.canRequestPackageInstalls()
+
+    fun createInstallIntent(apkFile: File): Intent = updateRepository.createInstallIntent(apkFile)
+
+    fun createUnknownAppSourcesIntent(): Intent = updateRepository.createUnknownAppSourcesIntent()
 
     init {
         viewModelScope.launch { uploadQueueManager.resumePendingUploads() }
         viewModelScope.launch { musicRepository.resumePendingLikeSyncs() }
         viewModelScope.launch { musicRepository.retryPendingPlaylistSync() }
+        viewModelScope.launch {
+            updateRepository.updateState.collect { state ->
+                when (state) {
+                    is UpdateState.UpdateAvailable -> {
+                        _activeManifest.value = state.manifest
+                        _isUpdateDialogDismissed.value = false
+                    }
+                    is UpdateState.ReadyToInstall -> {
+                        _activeManifest.value = state.manifest
+                    }
+                    else -> {}
+                }
+            }
+        }
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            if (prefs.autoCheckUpdates && prefs.updateManifestUrl.isNotBlank()) {
+                updateRepository.checkForUpdate(force = false)
+            }
+        }
         viewModelScope.launch {
             var wasDeferred = false
             combine(preferencesRepository.preferences, powerSaverState.enabled) { prefs, powerSaver ->

@@ -96,6 +96,20 @@ class DynamicAestheticPreferencesTest {
 
             repository.setDownloadMaxBitRate(null)
             assertNull(repository.preferences.first().downloadMaxBitRate)
+
+            // Verify update preferences persistence
+            assertEquals("", repository.preferences.first().updateManifestUrl)
+            assertFalse(repository.preferences.first().autoCheckUpdates)
+            assertEquals(0L, repository.preferences.first().lastUpdateCheckTimestamp)
+
+            repository.setUpdateManifestUrl("https://example.com/latest.json")
+            repository.setAutoCheckUpdates(true)
+            repository.setLastUpdateCheckTimestamp(123456789L)
+
+            val updatePrefs = repository.preferences.first()
+            assertEquals("https://example.com/latest.json", updatePrefs.updateManifestUrl)
+            assertTrue(updatePrefs.autoCheckUpdates)
+            assertEquals(123456789L, updatePrefs.lastUpdateCheckTimestamp)
         } finally {
             scope.cancel()
         }

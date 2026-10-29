@@ -198,5 +198,8 @@ data class UserPreferences(
     val hasSetupDefaultExcludes: Boolean = false,
     val maxBitRate: Int? = null,
     val downloadMaxBitRate: Int? = null,
-    val downloadFolderUri: String? = null
+    val downloadFolderUri: String? = null,
+    val updateManifestUrl: String = "",
+    val autoCheckUpdates: Boolean = false,
+    val lastUpdateCheckTimestamp: Long = 0L
 )
