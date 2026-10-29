@@ -14,6 +14,7 @@ local.properties
 !.idea/.name
 # Kotlin incremental caches
 .kotlin/
+scripts/
 # OS noise
 .DS_Store
 Thumbs.db
