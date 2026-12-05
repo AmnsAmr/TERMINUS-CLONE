@@ -7,9 +7,13 @@ import com.necroware.terminusplayer.data.model.normalizeGenreKey
 import com.necroware.terminusplayer.data.model.parseGenreTags
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.model.SyncedLyrics
-import com.necroware.terminusplayer.data.model.LyricLine
+import com.necroware.terminusplayer.data.model.parseEnhancedLineText
+import com.necroware.terminusplayer.data.model.parseLyricsText
+import com.necroware.terminusplayer.data.model.pickBestLyrics
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.io.IOException
@@ -21,12 +25,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Singleton
-class NavidromeProvider @Inject constructor(
+class NavidromeProvider internal constructor(
     private val apiService: SubsonicApiService,
     private val prefsRepo: UserPreferencesRepository,
     private val okHttpClient: OkHttpClient,
-    private val moshi: Moshi
+    private val moshi: Moshi,
+    private val syncPageSize: Int
 ) : MediaProvider {
+
+    @Inject
+    constructor(
+        apiService: SubsonicApiService,
+        prefsRepo: UserPreferencesRepository,
+        okHttpClient: OkHttpClient,
+        moshi: Moshi
+    ) : this(apiService, prefsRepo, okHttpClient, moshi, DEFAULT_SYNC_PAGE_SIZE)
 
     override val providerId: String = "navidrome"
 
@@ -44,55 +57,76 @@ class NavidromeProvider @Inject constructor(
             throw ProviderSyncException("Navidrome server settings are incomplete or invalid", retryable = false)
         }
 
-        val salt = newSubsonicSalt()
-        val token = buildSubsonicToken(password, salt)
+        val effectivePageSize = syncPageSize.coerceAtLeast(1)
+        val syncTimestamp = System.currentTimeMillis()
+        val songsById = LinkedHashMap<String, SongEntity>()
+        var offset = 0
 
-        val response = try {
-            apiService.search(
-                query = "",
-                songCount = 10000,
-                user = username,
-                token = token,
-                salt = salt
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: retrofit2.HttpException) {
-            throw ProviderSyncException(
-                "Navidrome request failed with HTTP ${e.code()}",
-                retryable = e.code() != 401 && e.code() != 403
-            )
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val salt = newSubsonicSalt()
+            val token = buildSubsonicToken(password, salt)
+
+            val response = try {
+                apiService.search(
+                    query = "",
+                    songCount = effectivePageSize,
+                    songOffset = offset,
+                    user = username,
+                    token = token,
+                    salt = salt
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: retrofit2.HttpException) {
+                throw ProviderSyncException(
+                    "Navidrome request failed with HTTP ${e.code()}",
+                    retryable = e.code() != 401 && e.code() != 403
+                )
+            }
+
+            if (response.response.status != "ok") {
+                val error = response.response.error
+                val permanent = error?.code == 40 || error?.code == 50 || error?.code == 60
+                throw ProviderSyncException(
+                    "Subsonic API error: ${error?.message ?: "unknown error"}",
+                    retryable = !permanent
+                )
+            }
+
+            val page = response.response.searchResult3?.song.orEmpty()
+            if (page.isEmpty()) break
+
+            var newOnPage = 0
+            for (song in page) {
+                if (song.id !in songsById) {
+                    newOnPage++
+                }
+                songsById[song.id] = SongEntity(
+                    remoteId = song.id,
+                    providerId = providerId,
+                    title = song.title,
+                    artist = song.artist ?: "Unknown Artist",
+                    album = song.album ?: "Unknown Album",
+                    albumId = song.albumId ?: "",
+                    duration = (song.duration?.toLong() ?: 0L) * 1000L,
+                    uriString = "terminus://${song.id}",
+                    trackNumber = song.track ?: 0,
+                    year = song.year ?: 0,
+                    genre = song.genreTags(),
+                    folderPath = song.path ?: "",
+                    sizeBytes = song.size ?: 0L,
+                    dateAdded = syncTimestamp
+                )
+            }
+
+            if (page.size < effectivePageSize || newOnPage == 0) {
+                break
+            }
+            offset += page.size
         }
 
-        if (response.response.status != "ok") {
-            val error = response.response.error
-            val permanent = error?.code == 40 || error?.code == 50 || error?.code == 60
-            throw ProviderSyncException(
-                "Subsonic API error: ${error?.message ?: "unknown error"}",
-                retryable = !permanent
-            )
-        }
-
-        val songs = response.response.searchResult3?.song ?: emptyList()
-
-        return songs.map { song ->
-            SongEntity(
-                remoteId = song.id,
-                providerId = providerId,
-                title = song.title,
-                artist = song.artist ?: "Unknown Artist",
-                album = song.album ?: "Unknown Album",
-                albumId = song.albumId ?: "",
-                duration = (song.duration?.toLong() ?: 0L) * 1000L,
-                uriString = "terminus://${song.id}",
-                trackNumber = song.track ?: 0,
-                year = song.year ?: 0,
-                genre = song.genreTags(),
-                folderPath = song.path ?: "",
-                sizeBytes = song.size ?: 0L,
-                dateAdded = System.currentTimeMillis()
-            )
-        }
+        return songsById.values.toList()
     }
 
     override suspend fun resolveStreamUrl(remoteId: String): String {
@@ -200,33 +234,28 @@ class NavidromeProvider @Inject constructor(
                 is Map<*, *> -> listObj["structuredLyrics"] as? List<*> // Standard OpenSubsonic Map
                 else -> null
             }
-            
-            val linesList = structuredLyricsList?.filterIsInstance<Map<*, *>>()?.flatMap { (it["line"] as? List<*>) ?: emptyList() }
-            val mappedLines = linesList?.filterIsInstance<Map<*, *>>()?.mapNotNull { 
-                val text = it["value"] as? String ?: return@mapNotNull null
-                
-                val startVal = it["start"]
-                val startMs = try {
-                    startVal.toString().toDouble().toLong()
-                } catch (e: Exception) {
-                    0L
-                }
-                
-                LyricLine(startMs, text)
-            }
-            
-            if (!mappedLines.isNullOrEmpty() && mappedLines.any { it.startMs > 0L }) {
-                return SyncedLyrics(mappedLines)
-            }
-            
-            // Fallback to unstructured lyrics if synced lyrics aren't available
-            val unstructured = (data.lyrics as? Map<*, *>)?.get("value") as? String
-            if (!unstructured.isNullOrBlank()) {
-                val lines = unstructured.split("\n").map { LyricLine(0L, it) }
-                return SyncedLyrics(lines)
-            }
 
-            return null
+            val structuredCandidates = structuredLyricsList
+                ?.filterIsInstance<Map<*, *>>()
+                ?.mapNotNull { block ->
+                    val syncedFlag = block["synced"] as? Boolean
+                    val rawLines = (block["line"] as? List<*>)?.filterIsInstance<Map<*, *>>() ?: return@mapNotNull null
+                    val mappedLines = rawLines.mapNotNull { lineMap ->
+                        val text = lineMap["value"] as? String ?: return@mapNotNull null
+                        val startMs = (lineMap["start"]?.toString()?.toDoubleOrNull()?.toLong() ?: 0L).coerceAtLeast(0L)
+                        parseEnhancedLineText(text, startMs)
+                    }
+                    if (mappedLines.isEmpty()) return@mapNotNull null
+                    val isSynchronized = syncedFlag == true || mappedLines.any { it.startMs > 0L || it.words.isNotEmpty() }
+                    val orderedLines = if (isSynchronized) mappedLines.sortedBy { it.startMs } else mappedLines
+                    SyncedLyrics(lines = orderedLines, isSynchronized = isSynchronized)
+                }
+                .orEmpty()
+
+            val unstructured = (data.lyrics as? Map<*, *>)?.get("value") as? String
+            val unstructuredLyrics = parseLyricsText(unstructured)
+
+            return pickBestLyrics(*(structuredCandidates + unstructuredLyrics).toTypedArray())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -330,6 +359,10 @@ class NavidromeProvider @Inject constructor(
                 ServerConnectionResult.Error("Authentication failed: $errorMsg")
             }
         }
+    }
+
+    companion object {
+        internal const val DEFAULT_SYNC_PAGE_SIZE = 500
     }
 }
 

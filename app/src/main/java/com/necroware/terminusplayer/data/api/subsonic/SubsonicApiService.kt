@@ -124,7 +124,8 @@ interface SubsonicApiService {
         @Query("s") salt: String,
         @Query("v") version: String = "1.16.1",
         @Query("c") client: String = "Terminus",
-        @Query("f") format: String = "json"
+        @Query("f") format: String = "json",
+        @Query("songOffset") songOffset: Int = 0
     ): SubsonicResponse
 
     @GET("rest/getGenres")
@@ -198,6 +199,16 @@ interface SubsonicApiService {
     @GET("rest/getLyricsBySongId")
     suspend fun getLyricsBySongId(
         @Query("id") id: String,
+        @Query("u") user: String,
+        @Query("t") token: String,
+        @Query("s") salt: String,
+        @Query("v") version: String = "1.16.1",
+        @Query("c") client: String = "Terminus",
+        @Query("f") format: String = "json"
+    ): SubsonicResponse
+
+    @GET("rest/startScan")
+    suspend fun startScan(
         @Query("u") user: String,
         @Query("t") token: String,
         @Query("s") salt: String,
