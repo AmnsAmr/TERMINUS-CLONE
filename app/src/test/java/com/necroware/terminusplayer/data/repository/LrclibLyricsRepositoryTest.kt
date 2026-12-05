@@ -44,6 +44,28 @@ class LrclibLyricsRepositoryTest {
     }
 
     @Test
+    fun cachedEnhancedLyricsRestoreWordTimestamps() = runBlocking {
+        val (repository, _, cache) = createRepository(online = false)
+        val identity = LyricsCacheIdentity("track:test:1", null)
+        coEvery { cache.get(identity.cacheKey) } returns LyricsCacheEntity(
+            identity.cacheKey,
+            "Hello world!",
+            "[00:12.00]<00:12.00>Hello <00:12.40>world!",
+            1L
+        )
+
+        val result = repository.cachedForSong(song, identity)!!
+        assertTrue(result.isSynchronized)
+        assertEquals(
+            listOf(LyricLine(12_000L, "Hello world!", listOf(
+                com.necroware.terminusplayer.data.model.LyricWord(12_000L, "Hello "),
+                com.necroware.terminusplayer.data.model.LyricWord(12_400L, "world!")
+            ))),
+            result.lines
+        )
+    }
+
+    @Test
     fun lrclibFallbackPersistsSynchronizedAndPlainLyrics() = runBlocking {
         val (repository, api, cache) = createRepository(online = true)
         assertTrue(repository.isOnline())
@@ -94,9 +116,106 @@ class LrclibLyricsRepositoryTest {
         coVerify(exactly = 0) { cache.put(any()) }
     }
 
+    @Test
+    fun wordSyncedLyricsUpgradeLineSyncedCacheAndLineSyncedCannotDowngradeWordSynced() = runBlocking {
+        val (repository, _, cache) = createRepository(online = true)
+        val identity = LyricsCacheIdentity("track:test:1", null)
+        coEvery { cache.get(identity.cacheKey) } returns LyricsCacheEntity(
+            identity.cacheKey, "Hello world", "[00:01.00]Hello world", 1L
+        )
+
+        val wordSynced = com.necroware.terminusplayer.data.model.parseLyricsText(
+            "[00:01.00]<00:01.00>Hello <00:01.50>world"
+        )!!
+        val upgraded = repository.save(identity, wordSynced)
+        assertEquals(com.necroware.terminusplayer.data.model.LyricsSyncQuality.WORD_SYNCED, upgraded.syncQuality)
+        coVerify {
+            cache.put(match {
+                it.cacheKey == identity.cacheKey &&
+                    it.syncedLyrics == "[00:01.00]<00:01.00>Hello <00:01.50>world" &&
+                    it.wordSyncCheckedAtEpochMs != null
+            })
+        }
+
+        // Now cached row is word-synced; incoming line-synced must not downgrade it.
+        coEvery { cache.get(identity.cacheKey) } returns LyricsCacheEntity(
+            identity.cacheKey,
+            "Hello world",
+            "[00:01.00]<00:01.00>Hello <00:01.50>world",
+            2L,
+            wordSyncCheckedAtEpochMs = 2L
+        )
+        val lineOnly = SyncedLyrics(listOf(LyricLine(1_000L, "Hello world")))
+        val kept = repository.save(identity, lineOnly)
+        assertEquals(com.necroware.terminusplayer.data.model.LyricsSyncQuality.WORD_SYNCED, kept.syncQuality)
+        coVerify(exactly = 1) { cache.put(any()) }
+    }
+
+    @Test
+    fun searchPrefersEnhancedWordSyncedOverLineSyncedAndPlainMatches() = runBlocking {
+        val (repository, api, cache) = createRepository(online = true)
+        val identity = LyricsCacheIdentity("track:test:1", null)
+        coEvery { cache.get(identity.cacheKey) } returns null
+        coEvery { api.getLyrics(any(), any(), any(), any()) } returns
+            "{}".toResponseBody("application/json".toMediaType())
+        coEvery { api.searchLyrics("Track", "Artist") } returns
+            """
+            [
+              {"trackName":"Track","artistName":"Artist","duration":180,"plainLyrics":"Plain first"},
+              {"trackName":"Track","artistName":"Artist","duration":180,"plainLyrics":"Line second","syncedLyrics":"[00:01.00]Line second"},
+              {"trackName":"Track","artistName":"Artist","duration":180,"plainLyrics":"Word third","syncedLyrics":"[00:01.00]<00:01.00>Word <00:01.40>third"}
+            ]
+            """.trimIndent().toResponseBody("application/json".toMediaType())
+
+        val result = repository.fetchFromLrclib(song, identity)!!
+        assertEquals(com.necroware.terminusplayer.data.model.LyricsSyncQuality.WORD_SYNCED, result.syncQuality)
+        assertEquals(2, result.lines.single().words.size)
+    }
+
+    @Test
+    fun getLyricsSkipsNetworkWhenWordSyncedCachedAndAvoidsRepeatProbeAfterCheck() = runBlocking {
+        val api = mockk<LrclibApiService>()
+        val cache = mockk<LyricsCacheDao>(relaxed = true)
+        val context = createOnlineContext(online = true)
+        val wordProvider = mockk<com.necroware.terminusplayer.data.repository.lyrics.RemoteLyricsProvider>()
+        val repository = LrclibLyricsRepository(api, cache, Moshi.Builder().build(), context, listOf(wordProvider))
+        val identity = com.necroware.terminusplayer.data.model.lyricsCacheIdentity(song)
+
+        // 1. Word-synced cached -> zero network requests
+        coEvery { cache.get(identity.cacheKey) } returns LyricsCacheEntity(
+            identity.cacheKey,
+            "Hello world",
+            "[00:01.00]<00:01.00>Hello <00:01.40>world",
+            100L,
+            wordSyncCheckedAtEpochMs = 100L
+        )
+        val cachedWord = repository.getLyrics(song)!!
+        assertEquals(com.necroware.terminusplayer.data.model.LyricsSyncQuality.WORD_SYNCED, cachedWord.syncQuality)
+        coVerify(exactly = 0) { wordProvider.fetchLyrics(any()) }
+        coVerify(exactly = 0) { api.getLyrics(any(), any(), any(), any()) }
+
+        // 2. Line-synced cached with fresh wordSyncCheckedAtEpochMs -> zero network requests
+        val freshNow = System.currentTimeMillis()
+        coEvery { cache.get(identity.cacheKey) } returns LyricsCacheEntity(
+            identity.cacheKey,
+            "Hello world",
+            "[00:01.00]Hello world",
+            freshNow,
+            wordSyncCheckedAtEpochMs = freshNow
+        )
+        val cachedLine = repository.getLyrics(song)!!
+        assertEquals(com.necroware.terminusplayer.data.model.LyricsSyncQuality.LINE_SYNCED, cachedLine.syncQuality)
+        coVerify(exactly = 0) { wordProvider.fetchLyrics(any()) }
+    }
+
     private fun createRepository(online: Boolean): Triple<LrclibLyricsRepository, LrclibApiService, LyricsCacheDao> {
         val api = mockk<LrclibApiService>()
         val cache = mockk<LyricsCacheDao>(relaxed = true)
+        val context = createOnlineContext(online)
+        return Triple(LrclibLyricsRepository(api, cache, Moshi.Builder().build(), context), api, cache)
+    }
+
+    private fun createOnlineContext(online: Boolean): Context {
         val context = mockk<Context>()
         val connectivity = mockk<ConnectivityManager>()
         val network = mockk<Network>()
@@ -110,7 +229,7 @@ class LrclibLyricsRepositoryTest {
                 NetworkCapabilities.NET_CAPABILITY_VALIDATED
             )
         }
-        return Triple(LrclibLyricsRepository(api, cache, Moshi.Builder().build(), context), api, cache)
+        return context
     }
 
     private val song = SongEntity(

@@ -3,8 +3,10 @@ package com.necroware.terminusplayer.data.repository
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import com.necroware.terminusplayer.data.model.LyricsSyncQuality
 import com.necroware.terminusplayer.data.model.SyncedLyrics
 import com.necroware.terminusplayer.data.model.parseLyricsText
+import com.necroware.terminusplayer.data.model.pickBestLyrics
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,26 +48,32 @@ class EmbeddedLyricsReader @Inject constructor(
         var extractionFailure: Exception? = null
         try {
             if (directFile != null) {
-                try {
-                    readTag(directFile)?.let { return@withContext it }
+                val tagLyrics = try {
+                    readTag(directFile)
                 } catch (e: Exception) {
                     android.util.Log.w("EmbeddedLyricsReader", "Audio lyric metadata could not be read", e)
                     extractionFailure = e
+                    null
                 }
-                siblingLrc(directFile, displayName)?.let { return@withContext it }
+                if (tagLyrics?.syncQuality == LyricsSyncQuality.WORD_SYNCED) return@withContext tagLyrics
+                val sidecarLyrics = siblingLrc(directFile, displayName)
+                pickBestLyrics(tagLyrics, sidecarLyrics)?.let { return@withContext it }
             } else {
                 val temp = copyToTemporaryAudioFile(uri, displayName) ?: return@withContext findDownloadSidecar(displayName, downloadTreeUri)
-                try {
+                val tagLyrics = try {
                     try {
-                        readTag(temp)?.let { return@withContext it }
+                        readTag(temp)
                     } catch (e: Exception) {
                         android.util.Log.w("EmbeddedLyricsReader", "Audio lyric metadata could not be read", e)
                         extractionFailure = e
+                        null
                     }
                 } finally {
                     temp.delete()
                 }
-                findDownloadSidecar(displayName, downloadTreeUri)?.let { return@withContext it }
+                if (tagLyrics?.syncQuality == LyricsSyncQuality.WORD_SYNCED) return@withContext tagLyrics
+                val sidecarLyrics = findDownloadSidecar(displayName, downloadTreeUri)
+                pickBestLyrics(tagLyrics, sidecarLyrics)?.let { return@withContext it }
             }
             if (reportExtractionErrors && extractionFailure != null) throw extractionFailure
             null
@@ -98,11 +106,13 @@ class EmbeddedLyricsReader @Inject constructor(
 
     private fun siblingLrc(audioFile: File, displayName: String?): SyncedLyrics? {
         val base = (displayName ?: audioFile.name).substringBeforeLast('.', displayName ?: audioFile.name)
-        val candidate = File(audioFile.parentFile, "$base.lrc")
-            .takeIf { it.isFile && it.canRead() }
-            ?: File(audioFile.parentFile, "$base.LRC").takeIf { it.isFile && it.canRead() }
-            ?: return null
-        return parseLyricsText(candidate.readText())
+        val candidates = SIDECAR_EXTENSIONS.mapNotNull { ext ->
+            File(audioFile.parentFile, "$base.$ext").takeIf { it.isFile && it.canRead() }
+                ?: File(audioFile.parentFile, "$base.${ext.uppercase()}").takeIf { it.isFile && it.canRead() }
+        }.mapNotNull { file ->
+            runCatching { parseLyricsText(file.readText()) }.getOrNull()
+        }
+        return pickBestLyrics(*candidates.toTypedArray())
     }
 
     private fun copyToTemporaryAudioFile(uri: Uri, displayName: String?): File? {
@@ -134,12 +144,14 @@ class EmbeddedLyricsReader @Inject constructor(
     private fun findDownloadSidecar(displayName: String?, treeUriString: String?): SyncedLyrics? {
         if (displayName.isNullOrBlank() || treeUriString.isNullOrBlank()) return null
         val base = displayName.substringBeforeLast('.', displayName)
+        val expectedNames = SIDECAR_EXTENSIONS.map { "$base.$it" }
         val treeUri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return null
         return try {
             val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
                 treeUri,
                 android.provider.DocumentsContract.getTreeDocumentId(treeUri)
             )
+            val found = mutableListOf<SyncedLyrics>()
             context.contentResolver.query(
                 childrenUri,
                 arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
@@ -151,13 +163,15 @@ class EmbeddedLyricsReader @Inject constructor(
                 val nameColumn = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(nameColumn)
-                    if (name.equals("$base.lrc", true)) {
+                    if (expectedNames.any { name.equals(it, ignoreCase = true) }) {
                         val lrcUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idColumn))
-                        return@use context.contentResolver.openInputStream(lrcUri)?.bufferedReader()?.use { parseLyricsText(it.readText()) }
+                        context.contentResolver.openInputStream(lrcUri)?.bufferedReader()?.use { reader ->
+                            parseLyricsText(reader.readText())?.let { found += it }
+                        }
                     }
                 }
-                null
             }
+            pickBestLyrics(*found.toTypedArray())
         } catch (_: Exception) {
             null
         }
@@ -165,6 +179,7 @@ class EmbeddedLyricsReader @Inject constructor(
 
     private companion object {
         const val MAX_TEMP_AUDIO_BYTES = 256L * 1024L * 1024L
+        val SIDECAR_EXTENSIONS = listOf("elrc", "ttml", "lrc")
     }
 }
 
