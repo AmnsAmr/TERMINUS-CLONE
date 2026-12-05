@@ -97,6 +97,7 @@ class AppUpdateRepositoryTest {
 
     @Test
     fun checkForUpdate_whenUnconfigured_reportsErrorWithoutNetworkCall() = runBlocking {
+        prefsRepository.setUpdateManifestUrl("")
         val repo = createRepository()
         val result = repo.checkForUpdate(manifestUrl = null)
 

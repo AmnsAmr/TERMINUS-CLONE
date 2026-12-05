@@ -98,8 +98,8 @@ class DynamicAestheticPreferencesTest {
             assertNull(repository.preferences.first().downloadMaxBitRate)
 
             // Verify update preferences persistence
-            assertEquals("", repository.preferences.first().updateManifestUrl)
-            assertFalse(repository.preferences.first().autoCheckUpdates)
+            assertEquals(UserPreferencesRepository.PROPOSED_UPDATE_MANIFEST_URL, repository.preferences.first().updateManifestUrl)
+            assertTrue(repository.preferences.first().autoCheckUpdates)
             assertEquals(0L, repository.preferences.first().lastUpdateCheckTimestamp)
 
             repository.setUpdateManifestUrl("https://example.com/latest.json")

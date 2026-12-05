@@ -28,3 +28,5 @@ app/release/*.apk
 app/release/baselineProfiles/
 *.dm
 app/release/output-metadata.json
+keystore.properties
+*.jks
