@@ -3,6 +3,7 @@ package com.necroware.terminusplayer.ui.screens.playlists
 import com.necroware.terminusplayer.ui.components.PlaylistArt
 import com.necroware.terminusplayer.ui.components.TerminalActionText
 import com.necroware.terminusplayer.ui.components.TerminalToggleButton
+import com.necroware.terminusplayer.ui.components.rememberSmoothFlingBehavior
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -83,7 +84,10 @@ fun PlaylistsScreen(
         playlist.isRemote && account.username.isNotBlank() && !playlist.ownerUsername.isNullOrBlank() &&
             !playlist.ownerUsername.equals(account.username, ignoreCase = true)
     }
-    val visiblePlaylists = if (account.isAdmin && showOtherUsers) customPlaylists
+    val hasOwnPlaylists = remember(customPlaylists, account.username) {
+        customPlaylists.any { !isOtherUserPlaylist(it) }
+    }
+    val visiblePlaylists = if ((account.isAdmin && showOtherUsers) || !hasOwnPlaylists) customPlaylists
         else customPlaylists.filterNot(isOtherUserPlaylist)
     val sortedPlaylists = remember(visiblePlaylists, playlistSortField, playlistSortAscending) {
         stableSortedList(
@@ -98,16 +102,14 @@ fun PlaylistsScreen(
     val quickMixPairs = remember { PlaylistKind.entries.chunked(2) }
     val listState = rememberLazyListState()
     val leadingPlaylistItems = 3 + (if (actionMessage != null) 1 else 0) + quickMixPairs.size
-    val firstVisiblePlaylistIndex = listState.layoutInfo.visibleItemsInfo
-        .firstNotNullOfOrNull { info -> sortedPlaylists.indexOfFirst { it.id == info.key }.takeIf { it >= 0 } }
-        ?: 0
 
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = rememberSmoothFlingBehavior()
     ) {
         item {
             Row(
@@ -191,7 +193,7 @@ fun PlaylistsScreen(
                     Text(if (account.isAdmin && showOtherUsers) "ALL SERVER PLAYLISTS" else "YOUR PLAYLISTS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("${sortedPlaylists.size} playlists", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (account.isAdmin) {
+                if (account.isAdmin || customPlaylists.any(isOtherUserPlaylist)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -318,8 +320,7 @@ fun PlaylistsScreen(
             itemCount = sortedPlaylists.size,
             scrollTargets = remember(sortedPlaylists, leadingPlaylistItems) {
                 fastScrollTargets(sortedPlaylists.size, leadingPlaylistItems)
-            },
-            initialIndex = firstVisiblePlaylistIndex
+            }
         )
     }
     }

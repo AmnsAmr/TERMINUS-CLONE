@@ -5,11 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.necroware.terminusplayer.data.model.Album
 import com.necroware.terminusplayer.data.model.Artist
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.SongTransferStatus
 import com.necroware.terminusplayer.data.prefs.LibrarySortOrder
 import com.necroware.terminusplayer.data.prefs.SortDirection
 import com.necroware.terminusplayer.data.prefs.SortField
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.repository.MusicRepository
+import com.necroware.terminusplayer.data.repository.enrichment.MetadataEnrichmentRepository
 import com.necroware.terminusplayer.data.model.Playlist
 import com.necroware.terminusplayer.data.repository.UploadQueueManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +35,7 @@ enum class LibraryTab(val label: String) {
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val repository: MusicRepository,
+    private val enrichmentRepository: MetadataEnrichmentRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val playbackController: PlaybackController,
     private val uploadQueueManager: UploadQueueManager,
@@ -74,6 +77,17 @@ class LibraryViewModel @Inject constructor(
     val currentPlayingSongId: StateFlow<String?> = playbackController.state
         .map { state -> state.mediaId.takeIf { state.isPlaying } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val transferStatuses: StateFlow<Map<String, SongTransferStatus>> =
+        uploadQueueManager.observeSongTransferStatuses()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val enrichingSongIds: StateFlow<Set<String>> = enrichmentRepository.activeSongIds
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val pendingEnrichmentCount: StateFlow<Int> = enrichmentRepository.observePendingSongIds()
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage = _actionMessage.asStateFlow()
@@ -428,6 +442,11 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun dismissActionMessage() { _actionMessage.value = null }
+
+    fun retryTransfer(songId: String) = viewModelScope.launch {
+        uploadQueueManager.retrySongTransfer(songId)
+        _actionMessage.value = "Re-queued transfer."
+    }
 
     fun setSortField(field: SortField) = viewModelScope.launch {
         preferencesRepository.setSortOrder(sortOrder.value.copy(field = field))

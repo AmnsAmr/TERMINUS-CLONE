@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
 import com.necroware.terminusplayer.playback.NowPlayingState
 import com.necroware.terminusplayer.ui.TestTags
 
@@ -132,7 +133,7 @@ fun MiniPlayerBar(
             }
         ) {
             MiniTrackInfo(
-                artUri = nowPlaying.artworkUri?.takeIf { it.isNotBlank() } ?: currentSongUri.orEmpty(),
+                artUri = nowPlaying.artworkUri?.takeIf(::isDisplayableArtworkUri) ?: currentSongUri.orEmpty(),
                 title = nowPlaying.title,
                 artist = nowPlaying.artist,
                 artModifier = artModifier,

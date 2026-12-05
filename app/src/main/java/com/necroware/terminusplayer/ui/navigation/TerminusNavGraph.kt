@@ -11,6 +11,8 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Column
@@ -99,52 +101,49 @@ import com.necroware.terminusplayer.ui.theme.LocalAppPalette
 import com.necroware.terminusplayer.ui.theme.PrecomputeAdaptiveAccents
 import com.necroware.terminusplayer.ui.theme.rememberAnimatedAdaptiveAccent
 
-/** Index within the bottom-nav tab order, used to pick left/right slide direction. -1 if not a tab route. */
-private fun tabIndex(route: String?): Int = bottomNavItems.indexOfFirst { it.route == route }
-
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): Int {
-    val fromIndex = tabIndex(initialState.destination.route)
-    val toIndex = tabIndex(targetState.destination.route)
-    return if (toIndex >= fromIndex) 1 else -1
-}
-
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabSlideEnter(
     motion: MotionPreference,
     systemAnimationsEnabled: Boolean
-): EnterTransition = tabTransitionSpec(motion, systemAnimationsEnabled).let { spec ->
-    spec.slideInHorizontallyOrNone(direction = tabDirection()) + spec.fadeInOrNone()
-}
+): EnterTransition = tabTransitionSpec(motion, systemAnimationsEnabled).fadeInOrNone()
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabSlideExit(
     motion: MotionPreference,
     systemAnimationsEnabled: Boolean
-): ExitTransition = tabTransitionSpec(motion, systemAnimationsEnabled).let { spec ->
-    spec.slideOutHorizontallyOrNone(direction = -tabDirection()) + spec.fadeOutOrNone()
-}
+): ExitTransition = tabTransitionSpec(motion, systemAnimationsEnabled).fadeOutOrNone()
 
 private fun detailEnter(motion: MotionPreference, systemAnimationsEnabled: Boolean): EnterTransition =
-    motionTransitionSpec(motion, systemAnimationsEnabled).let { it.slideInHorizontallyOrNone() + it.fadeInOrNone() }
+    motionTransitionSpec(motion, systemAnimationsEnabled).let { spec ->
+        spec.slideInHorizontallyOrNone(direction = 1, fraction = spec.slideFraction)
+    }
 
 private fun detailExit(motion: MotionPreference, systemAnimationsEnabled: Boolean): ExitTransition =
-    motionTransitionSpec(motion, systemAnimationsEnabled).fadeOutOrNone()
+    motionTransitionSpec(motion, systemAnimationsEnabled).let { spec ->
+        spec.slideOutHorizontallyOrNone(direction = -1, fraction = spec.parallaxFraction) +
+            (if (spec.fade && !spec.isInstant) fadeOut(spec.tweenSpec(), targetAlpha = 0.75f) else ExitTransition.None)
+    }
 
 private fun detailPopEnter(motion: MotionPreference, systemAnimationsEnabled: Boolean): EnterTransition =
-    motionTransitionSpec(motion, systemAnimationsEnabled).fadeInOrNone()
+    motionTransitionSpec(motion, systemAnimationsEnabled).let { spec ->
+        spec.slideInHorizontallyOrNone(direction = -1, fraction = spec.parallaxFraction) +
+            (if (spec.fade && !spec.isInstant) fadeIn(spec.tweenSpec(), initialAlpha = 0.75f) else EnterTransition.None)
+    }
 
 private fun detailPopExit(motion: MotionPreference, systemAnimationsEnabled: Boolean): ExitTransition =
-    motionTransitionSpec(motion, systemAnimationsEnabled).let { it.slideOutHorizontallyOrNone() + it.fadeOutOrNone() }
+    motionTransitionSpec(motion, systemAnimationsEnabled).let { spec ->
+        spec.slideOutHorizontallyOrNone(direction = 1, fraction = spec.slideFraction)
+    }
 
 private fun playlistExpandEnter(motion: MotionPreference, systemAnimationsEnabled: Boolean): EnterTransition =
-    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).let { it.scaleInOrNone(0.88f) + it.fadeInOrNone() }
+    detailEnter(motion, systemAnimationsEnabled)
 
 private fun playlistExpandExit(motion: MotionPreference, systemAnimationsEnabled: Boolean): ExitTransition =
-    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).let { it.scaleOutOrNone(1.06f) + it.fadeOutOrNone() }
+    detailExit(motion, systemAnimationsEnabled)
 
 private fun playlistExpandPopEnter(motion: MotionPreference, systemAnimationsEnabled: Boolean): EnterTransition =
-    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).let { it.scaleInOrNone(1.06f) + it.fadeInOrNone() }
+    detailPopEnter(motion, systemAnimationsEnabled)
 
 private fun playlistExpandPopExit(motion: MotionPreference, systemAnimationsEnabled: Boolean): ExitTransition =
-    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).let { it.scaleOutOrNone(0.88f) + it.fadeOutOrNone() }
+    detailPopExit(motion, systemAnimationsEnabled)
 
 @Composable
 private fun rememberSystemAnimationsEnabled(): Boolean {

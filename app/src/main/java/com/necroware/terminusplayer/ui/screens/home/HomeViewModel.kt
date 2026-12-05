@@ -60,6 +60,30 @@ class HomeViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(likedCount = count)
             }
         }
+        viewModelScope.launch {
+            repository.observeAllSongs().collect { allSongs ->
+                val current = _uiState.value
+                if (current.yourMix.isEmpty() && current.recentlyPlayed.isEmpty() && current.genreMixes.isEmpty()) {
+                    return@collect
+                }
+                val byId = allSongs.associateBy { it.id }
+                val updatedMix = current.yourMix.map { byId[it.id] ?: it }
+                val updatedRecent = current.recentlyPlayed.map { byId[it.id] ?: it }
+                val updatedGenres = current.genreMixes.map { mix ->
+                    mix.copy(songs = mix.songs.map { byId[it.id] ?: it })
+                }
+                if (updatedMix != current.yourMix ||
+                    updatedRecent != current.recentlyPlayed ||
+                    updatedGenres != current.genreMixes
+                ) {
+                    _uiState.value = current.copy(
+                        yourMix = updatedMix,
+                        recentlyPlayed = updatedRecent,
+                        genreMixes = updatedGenres
+                    )
+                }
+            }
+        }
     }
 
     fun refreshLibrary() {

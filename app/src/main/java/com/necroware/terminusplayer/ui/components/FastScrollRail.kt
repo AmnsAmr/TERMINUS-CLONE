@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,7 @@ fun FastScrollRail(
     listState: LazyListState,
     itemCount: Int,
     scrollTargets: List<Int>,
-    initialIndex: Int,
+    initialIndex: Int = -1,
     dragLabel: (Int) -> String = { "" }
 ) {
     if (!shouldShowFastScroll(itemCount) || scrollTargets.size != itemCount) return
@@ -55,11 +56,22 @@ fun FastScrollRail(
     val scope = rememberCoroutineScope()
     var railHeightPx by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
-    var activeIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, itemCount - 1)) }
-    val visibleTargetIndex = logicalIndexForScrollTarget(scrollTargets, listState.firstVisibleItemIndex)
-    val scrollFraction = (visibleTargetIndex.toFloat() / (itemCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+    var activeIndex by remember {
+        val initial = if (initialIndex >= 0) initialIndex else logicalIndexForScrollTarget(scrollTargets, listState.firstVisibleItemIndex)
+        mutableIntStateOf(initial.coerceIn(0, itemCount - 1))
+    }
+    val scrollFraction by remember(itemCount, scrollTargets) {
+        derivedStateOf {
+            val targetIdx = logicalIndexForScrollTarget(scrollTargets, listState.firstVisibleItemIndex)
+            (targetIdx.toFloat() / (itemCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+        }
+    }
     val thumbHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
-    val thumbTopPx = scrollFraction * (railHeightPx - thumbHeightPx).coerceAtLeast(0f)
+    val thumbTopPx by remember(railHeightPx, thumbHeightPx) {
+        derivedStateOf {
+            scrollFraction * (railHeightPx - thumbHeightPx).coerceAtLeast(0f)
+        }
+    }
     var visible by remember { mutableStateOf(false) }
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -75,8 +87,11 @@ fun FastScrollRail(
             visible = false
         }
     }
-    LaunchedEffect(visibleTargetIndex, dragging, itemCount) {
-        if (!dragging) activeIndex = visibleTargetIndex.coerceIn(0, itemCount - 1)
+    LaunchedEffect(dragging, itemCount) {
+        if (!dragging) {
+            val currentIdx = logicalIndexForScrollTarget(scrollTargets, listState.firstVisibleItemIndex)
+            activeIndex = currentIdx.coerceIn(0, itemCount - 1)
+        }
     }
 
     val currentThumbTop = if (dragging) {
@@ -108,6 +123,8 @@ fun FastScrollRail(
                     .semantics { contentDescription = "Drag to fast scroll the list" }
                     .pointerInput(itemCount, scrollTargets, railHeightPx) {
                         detectTapGestures { position ->
+                            val currentIdx = logicalIndexForScrollTarget(scrollTargets, listState.firstVisibleItemIndex)
+                            activeIndex = currentIdx.coerceIn(0, itemCount - 1)
                             jumpTo(position.y)
                             dragging = true
                             scope.launch {
@@ -120,6 +137,8 @@ fun FastScrollRail(
                         detectDragGestures(
                             onDragStart = { position ->
                                 dragging = true
+                                val currentIdx = logicalIndexForScrollTarget(scrollTargets, listState.firstVisibleItemIndex)
+                                activeIndex = currentIdx.coerceIn(0, itemCount - 1)
                                 jumpTo(position.y)
                             },
                             onDragEnd = { dragging = false },

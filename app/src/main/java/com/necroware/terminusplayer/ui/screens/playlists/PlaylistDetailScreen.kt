@@ -7,6 +7,7 @@ import com.necroware.terminusplayer.ui.components.TerminalButton
 import com.necroware.terminusplayer.ui.components.TerminalButtonVariant
 import com.necroware.terminusplayer.ui.components.PlaylistArt
 import com.necroware.terminusplayer.ui.components.TerminalActionText
+import com.necroware.terminusplayer.ui.components.rememberSmoothFlingBehavior
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -171,19 +172,14 @@ fun PlaylistDetailScreen(
     val listState = rememberLazyListState()
     val playlistHeaderItems = 4 + (if (actionMessage != null) 1 else 0) +
         (if (currentPlaylist?.hasSyncConflict == true) 1 else 0)
-    val songIndexByKey = remember(filteredSongs) {
-        filteredSongs.mapIndexed { index, song -> "track-$index-${song.id}" to index }.toMap()
-    }
-    val firstVisibleSongIndex = listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
-        (item.key as? String)?.let(songIndexByKey::get)
-    } ?: 0
 
     Box(Modifier.fillMaxSize()) {
       LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(bottom = if (selectedIds.isNotEmpty()) 120.dp else 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        flingBehavior = rememberSmoothFlingBehavior()
       ) {
         item {
             Text(
@@ -438,7 +434,6 @@ fun PlaylistDetailScreen(
                 song = song,
                 isSelected = song.id in selectedIds,
                 isCurrentlyPlaying = song.id == currentPlayingSongId,
-                isScrollInProgress = listState.isScrollInProgress,
                 searchQuery = searchQuery,
                 onClick = {
                     selectedSongIds = if (selectedIds.isNotEmpty()) {
@@ -482,8 +477,7 @@ fun PlaylistDetailScreen(
               modifier = Modifier.align(Alignment.CenterEnd),
               listState = listState,
               itemCount = filteredSongs.size,
-              scrollTargets = remember(filteredSongs, playlistHeaderItems) { fastScrollTargets(filteredSongs.size, playlistHeaderItems) },
-              initialIndex = firstVisibleSongIndex
+              scrollTargets = remember(filteredSongs, playlistHeaderItems) { fastScrollTargets(filteredSongs.size, playlistHeaderItems) }
           )
       }
       if (selectedIds.isNotEmpty()) {

@@ -3,6 +3,7 @@ package com.necroware.terminusplayer.ui.navigation
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -23,6 +24,8 @@ import com.necroware.terminusplayer.data.prefs.MotionPreference
 internal object MotionEasing {
     /** Default for screen and overlay transitions. Same curve a bare `tween()` uses. */
     val Standard: Easing = FastOutSlowInEasing
+    /** Calibrated iOS decelerate curve for fluid pushes, pops, and momentum. */
+    val IosDecelerate: Easing = CubicBezierEasing(0.25f, 1.0f, 0.5f, 1.0f)
 }
 
 /** Resolved transition values keep the four user choices behaviorally distinct. */
@@ -31,7 +34,8 @@ internal data class MotionTransitionSpec(
     val durationMs: Int,
     val slideFraction: Float,
     val fade: Boolean,
-    val easing: Easing = MotionEasing.Standard
+    val easing: Easing = MotionEasing.Standard,
+    val parallaxFraction: Float = 0.33f
 ) {
     /** True when state changes must apply immediately with no blend at all. */
     val isInstant: Boolean get() = durationMs == 0
@@ -71,53 +75,71 @@ internal fun motionTransitionSpec(
     preference: MotionPreference,
     systemAnimationsEnabled: Boolean
 ): MotionTransitionSpec = when (preference) {
-    MotionPreference.FULL -> MotionTransitionSpec(durationMs = 260, slideFraction = 1f, fade = true)
-    MotionPreference.MEDIUM -> MotionTransitionSpec(durationMs = 150, slideFraction = 0.08f, fade = true)
-    // OFF remains immediate: no delay and no positional movement. This short
-    // alpha-only blend is intentionally under one tenth of a second.
-    MotionPreference.OFF -> MotionTransitionSpec(durationMs = 55, slideFraction = 0f, fade = true)
+    MotionPreference.FULL -> MotionTransitionSpec(
+        durationMs = 350,
+        slideFraction = 1f,
+        fade = true,
+        easing = MotionEasing.IosDecelerate,
+        parallaxFraction = 0.33f
+    )
+    MotionPreference.MEDIUM -> MotionTransitionSpec(
+        durationMs = 200,
+        slideFraction = 0.30f,
+        fade = true,
+        easing = MotionEasing.Standard,
+        parallaxFraction = 0.10f
+    )
+    // OFF remains immediate: no delay and no positional movement.
+    MotionPreference.OFF -> MotionTransitionSpec(
+        durationMs = 55,
+        slideFraction = 0f,
+        fade = true,
+        parallaxFraction = 0f
+    )
     MotionPreference.SYSTEM -> if (systemAnimationsEnabled) {
-        MotionTransitionSpec(durationMs = 200, slideFraction = 0.045f, fade = true)
+        MotionTransitionSpec(
+            durationMs = 350,
+            slideFraction = 1f,
+            fade = true,
+            easing = MotionEasing.IosDecelerate,
+            parallaxFraction = 0.33f
+        )
     } else {
-        MotionTransitionSpec(durationMs = 0, slideFraction = 0f, fade = false)
+        MotionTransitionSpec(
+            durationMs = 0,
+            slideFraction = 0f,
+            fade = false,
+            parallaxFraction = 0f
+        )
     }
 }
 
 /**
- * Short, responsive transition specifically tuned for bottom-nav tab switches:
- * a subtle slide (8-12%) combined with a smooth fade (200-220ms).
+ * Clean, fast opacity crossfade (160ms) for bottom-nav tab switches.
+ * Matches standard iOS tab bar behavior without horizontal micro-sliding.
  */
 internal fun tabTransitionSpec(
     preference: MotionPreference,
     systemAnimationsEnabled: Boolean
 ): MotionTransitionSpec = when (preference) {
-    MotionPreference.FULL -> MotionTransitionSpec(durationMs = 220, slideFraction = 0.10f, fade = true)
-    MotionPreference.MEDIUM -> MotionTransitionSpec(durationMs = 160, slideFraction = 0.06f, fade = true)
+    MotionPreference.FULL -> MotionTransitionSpec(durationMs = 160, slideFraction = 0f, fade = true)
+    MotionPreference.MEDIUM -> MotionTransitionSpec(durationMs = 120, slideFraction = 0f, fade = true)
     MotionPreference.OFF -> MotionTransitionSpec(durationMs = 55, slideFraction = 0f, fade = true)
     MotionPreference.SYSTEM -> if (systemAnimationsEnabled) {
-        MotionTransitionSpec(durationMs = 200, slideFraction = 0.08f, fade = true)
+        MotionTransitionSpec(durationMs = 160, slideFraction = 0f, fade = true)
     } else {
         MotionTransitionSpec(durationMs = 0, slideFraction = 0f, fade = false)
     }
 }
 
 /**
- * Container transform expansion spec for playlists and quick mixes (Liked Songs, Recent, Most Played).
- * Expands outward from the card scale to fill the screen on entry, and reverses on pop.
+ * Coordinated hierarchical transition spec for playlists and detail screens.
+ * Replaces jarring scale transforms with coordinated iOS parallax push/pop.
  */
 internal fun playlistExpandTransitionSpec(
     preference: MotionPreference,
     systemAnimationsEnabled: Boolean
-): MotionTransitionSpec = when (preference) {
-    MotionPreference.FULL -> MotionTransitionSpec(durationMs = 260, slideFraction = 0.12f, fade = true)
-    MotionPreference.MEDIUM -> MotionTransitionSpec(durationMs = 160, slideFraction = 0.06f, fade = true)
-    MotionPreference.OFF -> MotionTransitionSpec(durationMs = 0, slideFraction = 0f, fade = false)
-    MotionPreference.SYSTEM -> if (systemAnimationsEnabled) {
-        MotionTransitionSpec(durationMs = 220, slideFraction = 0.08f, fade = true)
-    } else {
-        MotionTransitionSpec(durationMs = 0, slideFraction = 0f, fade = false)
-    }
-}
+): MotionTransitionSpec = motionTransitionSpec(preference, systemAnimationsEnabled)
 
 private val SnapPanel = PanelMotionSpec(animated = false, dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
 
@@ -170,11 +192,17 @@ internal fun MotionTransitionSpec.scaleOutOrNone(targetScale: Float = 1.06f): Ex
     if (isInstant) ExitTransition.None else scaleOut(tweenSpec(), targetScale = targetScale)
 
 /** [direction] is +1 to enter from the end edge, -1 from the start edge. */
-internal fun MotionTransitionSpec.slideInHorizontallyOrNone(direction: Int = 1): EnterTransition =
-    if (isInstant || slideFraction == 0f) EnterTransition.None
-    else slideInHorizontally(tweenSpec()) { width -> direction * (width * slideFraction).toInt() }
+internal fun MotionTransitionSpec.slideInHorizontallyOrNone(
+    direction: Int = 1,
+    fraction: Float = slideFraction
+): EnterTransition =
+    if (isInstant || fraction == 0f) EnterTransition.None
+    else slideInHorizontally(tweenSpec()) { width -> (direction * width * fraction).toInt() }
 
 /** [direction] is +1 to leave toward the end edge, -1 toward the start edge. */
-internal fun MotionTransitionSpec.slideOutHorizontallyOrNone(direction: Int = 1): ExitTransition =
-    if (isInstant || slideFraction == 0f) ExitTransition.None
-    else slideOutHorizontally(tweenSpec()) { width -> direction * (width * slideFraction).toInt() }
+internal fun MotionTransitionSpec.slideOutHorizontallyOrNone(
+    direction: Int = 1,
+    fraction: Float = slideFraction
+): ExitTransition =
+    if (isInstant || fraction == 0f) ExitTransition.None
+    else slideOutHorizontally(tweenSpec()) { width -> (direction * width * fraction).toInt() }

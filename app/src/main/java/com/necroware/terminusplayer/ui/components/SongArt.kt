@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,6 +25,7 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
+import com.necroware.terminusplayer.data.repository.enrichment.ArtworkInvalidationBus
 
 /**
  * Memory-cache key of the last image shown for each artwork URI, at whatever size it was
@@ -30,6 +33,17 @@ import coil.request.ImageRequest
  * the mini bar) show the already-decoded image while the larger one loads.
  */
 private val lastLoadedArtKeys = LruCache<String, MemoryCache.Key>(64)
+
+internal fun evictLastLoadedArtKeys(keys: Set<String>) {
+    keys.forEach { key -> lastLoadedArtKeys.remove(key) }
+}
+
+internal fun songArtCacheKey(uriString: String): String =
+    when (val model = songArtModel(uriString)) {
+        is com.necroware.terminusplayer.coil.LocalAudioUri -> model.uriString
+        is String -> model
+        else -> uriString.trim()
+    }
 
 /**
  * Maps an artwork URI to the model Terminus Coil fetchers understand. YouTube watch pages
@@ -71,13 +85,35 @@ fun SongArt(
     val shown = remember { ShownArtKey() }
     // Drawn under the image, so starting visible never covers an image that is already cached.
     var showFallback by remember { mutableStateOf(true) }
+    val normalizedModelKey = remember(uriString) { songArtCacheKey(uriString) }
+    var artRevision by remember(uriString) { mutableIntStateOf(0) }
 
-    val request = remember(uriString, crossfadeMs) {
-        val placeholderKey = lastLoadedArtKeys.get(uriString) ?: shown.key
+    LaunchedEffect(uriString, normalizedModelKey) {
+        ArtworkInvalidationBus.invalidatedKeys.collect { invalidated ->
+            if (uriString in invalidated || normalizedModelKey in invalidated) {
+                lastLoadedArtKeys.remove(uriString)
+                lastLoadedArtKeys.remove(normalizedModelKey)
+                shown.key = null
+                artRevision++
+            }
+        }
+    }
+
+    val request = remember(uriString, crossfadeMs, artRevision) {
+        val placeholderKey = if (artRevision == 0) {
+            lastLoadedArtKeys.get(uriString) ?: shown.key
+        } else {
+            shown.key
+        }
         ImageRequest.Builder(context)
             .data(songArtModel(uriString))
             .placeholderMemoryCacheKey(placeholderKey)
             .crossfade(crossfadeMs)
+            .apply {
+                if (artRevision > 0) {
+                    setParameter("terminus_art_rev", artRevision, memoryCacheKey = null)
+                }
+            }
             .build()
     }
 

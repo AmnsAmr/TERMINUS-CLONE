@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import com.necroware.terminusplayer.data.repository.enrichment.ArtworkInvalidationBus
 
 /**
  * Playlist cover art component:
@@ -41,8 +44,18 @@ fun PlaylistArt(
     val cleanArts = remember(songArtUris) {
         songArtUris.filter { it.isNotBlank() }.distinct()
     }
-    var serverLoadFailed by remember(serverArtUri) {
+    var serverArtRevision by remember(serverArtUri) { mutableIntStateOf(0) }
+    var serverLoadFailed by remember(serverArtUri, serverArtRevision) {
         mutableStateOf(serverArtUri.isNullOrBlank())
+    }
+    val serverCacheKey = remember(serverArtUri) { serverArtUri?.let(::songArtCacheKey) }
+    LaunchedEffect(serverArtUri, serverCacheKey) {
+        if (serverArtUri.isNullOrBlank()) return@LaunchedEffect
+        ArtworkInvalidationBus.invalidatedKeys.collect { invalidated ->
+            if (serverArtUri in invalidated || serverCacheKey in invalidated) {
+                serverArtRevision++
+            }
+        }
     }
     val context = LocalContext.current
 
@@ -58,10 +71,15 @@ fun PlaylistArt(
 
         // Remote cover art from Navidrome
         if (!serverArtUri.isNullOrBlank() && !serverLoadFailed) {
-            val request = remember(serverArtUri) {
+            val request = remember(serverArtUri, serverArtRevision) {
                 ImageRequest.Builder(context)
                     .data(songArtModel(serverArtUri))
                     .crossfade(150)
+                    .apply {
+                        if (serverArtRevision > 0) {
+                            setParameter("terminus_art_rev", serverArtRevision, memoryCacheKey = null)
+                        }
+                    }
                     .build()
             }
             AsyncImage(

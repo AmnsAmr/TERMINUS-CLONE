@@ -13,3 +13,8 @@ fun resolveTrackPlaybackUri(
     providerId == "local" && localAvailable -> localUri
     else -> serverStreamUri
 }
+
+/** Determines if a song can be played without an active internet connection. */
+fun isSongPlayableOffline(song: Song): Boolean =
+    (song.providerId == "local" && song.uriString.isNotBlank()) || !song.downloadedUri.isNullOrBlank()
+

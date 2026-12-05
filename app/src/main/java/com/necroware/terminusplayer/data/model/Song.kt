@@ -94,6 +94,17 @@ data class PlaylistAccountInfo(
     val isLoaded: Boolean = false
 )
 
+fun isDisplayableArtworkUri(uriString: String?): Boolean {
+    val trimmed = uriString?.trim().orEmpty()
+    return trimmed.isNotBlank() &&
+        !trimmed.startsWith("https://www.youtube.com/watch") &&
+        !trimmed.startsWith("http://www.youtube.com/watch") &&
+        !trimmed.startsWith("https://youtu.be/")
+}
+
+fun Song.preferredArtworkUri(): String =
+    artworkUri?.takeIf(::isDisplayableArtworkUri) ?: uriString
+
 fun Song.toSongEntity(): com.necroware.terminusplayer.data.database.entity.SongEntity {
     return com.necroware.terminusplayer.data.database.entity.SongEntity(
         remoteId = id,

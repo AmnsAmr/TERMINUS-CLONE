@@ -45,6 +45,11 @@ class PlaylistsViewModel @Inject constructor(
     val quickMixArt = _quickMixArt.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            try {
+                repository.initAccountInfoFromPreferences()
+            } catch (_: Exception) {}
+        }
         refreshRemotePlaylists()
         loadQuickMixArt()
     }

@@ -27,7 +27,7 @@ class MotionTransitionPolicyTest {
         val medium = motionTransitionSpec(MotionPreference.MEDIUM, true)
         val off = motionTransitionSpec(MotionPreference.OFF, true)
 
-        assertEquals(150, medium.durationMs)
+        assertEquals(200, medium.durationMs)
         assertNotEquals(full, medium)
         assertNotEquals(off, medium)
     }
@@ -37,20 +37,32 @@ class MotionTransitionPolicyTest {
         val enabled = motionTransitionSpec(MotionPreference.SYSTEM, systemAnimationsEnabled = true)
         val disabled = motionTransitionSpec(MotionPreference.SYSTEM, systemAnimationsEnabled = false)
 
-        assertEquals(200, enabled.durationMs)
-        assertEquals(0.045f, enabled.slideFraction, 0f)
-        assertNotEquals(motionTransitionSpec(MotionPreference.FULL, true), enabled)
-        assertNotEquals(motionTransitionSpec(MotionPreference.MEDIUM, true), enabled)
+        assertEquals(350, enabled.durationMs)
+        assertEquals(1f, enabled.slideFraction, 0f)
+        assertEquals(MotionEasing.IosDecelerate, enabled.easing)
         assertEquals(0, disabled.durationMs)
         assertEquals(false, disabled.fade)
     }
 
     @Test
-    fun transitionsKeepTheDefaultTweenEasing() {
-        // A bare tween() uses FastOutSlowInEasing; the tokens must not change existing screen motion.
-        MotionPreference.entries.forEach { preference ->
-            assertSame(FastOutSlowInEasing, motionTransitionSpec(preference, true).easing)
-        }
+    fun transitionsUseCalibratedEasings() {
+        assertSame(MotionEasing.IosDecelerate, motionTransitionSpec(MotionPreference.FULL, true).easing)
+        assertSame(MotionEasing.IosDecelerate, motionTransitionSpec(MotionPreference.SYSTEM, true).easing)
+        assertSame(MotionEasing.Standard, motionTransitionSpec(MotionPreference.MEDIUM, true).easing)
+        assertSame(MotionEasing.Standard, motionTransitionSpec(MotionPreference.OFF, true).easing)
+    }
+
+    @Test
+    fun tabTransitionsAreCleanCrossfadesWithoutSlide() {
+        val fullTab = tabTransitionSpec(MotionPreference.FULL, true)
+        assertEquals(160, fullTab.durationMs)
+        assertEquals(0f, fullTab.slideFraction, 0f)
+        assertTrue(fullTab.fade)
+
+        val mediumTab = tabTransitionSpec(MotionPreference.MEDIUM, true)
+        assertEquals(120, mediumTab.durationMs)
+        assertEquals(0f, mediumTab.slideFraction, 0f)
+        assertTrue(mediumTab.fade)
     }
 
     @Test
@@ -118,17 +130,19 @@ class MotionTransitionPolicyTest {
         val systemDisabled = playlistExpandTransitionSpec(MotionPreference.SYSTEM, false)
 
         assertTrue(full.fade)
-        assertTrue(full.durationMs >= 220)
+        assertEquals(350, full.durationMs)
+        assertEquals(MotionEasing.IosDecelerate, full.easing)
         assertTrue(medium.fade)
-        assertEquals(160, medium.durationMs)
-        assertFalse(off.fade)
-        assertTrue(off.isInstant)
+        assertEquals(200, medium.durationMs)
+        assertTrue(off.fade)
+        assertEquals(55, off.durationMs)
+        assertEquals(0f, off.slideFraction, 0f)
         assertFalse(systemDisabled.fade)
         assertTrue(systemDisabled.isInstant)
 
-        assertEquals(androidx.compose.animation.EnterTransition.None, off.scaleInOrNone())
-        assertEquals(androidx.compose.animation.ExitTransition.None, off.scaleOutOrNone())
-        assertNotEquals(androidx.compose.animation.EnterTransition.None, full.scaleInOrNone())
-        assertNotEquals(androidx.compose.animation.ExitTransition.None, full.scaleOutOrNone())
+        assertEquals(androidx.compose.animation.EnterTransition.None, off.slideInHorizontallyOrNone())
+        assertEquals(androidx.compose.animation.ExitTransition.None, off.slideOutHorizontallyOrNone())
+        assertNotEquals(androidx.compose.animation.EnterTransition.None, full.slideInHorizontallyOrNone())
+        assertNotEquals(androidx.compose.animation.ExitTransition.None, full.slideOutHorizontallyOrNone())
     }
 }

@@ -22,7 +22,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.preferredArtworkUri
 import com.necroware.terminusplayer.ui.components.SongArt
+import com.necroware.terminusplayer.ui.components.SongSourceIcons
 import com.necroware.terminusplayer.ui.components.TerminalBorder
 import com.necroware.terminusplayer.ui.components.TerminalState
 import com.necroware.terminusplayer.util.toMinutesSeconds
@@ -148,8 +150,8 @@ private fun ArtistTrackRow(song: Song, isTopTrack: Boolean, onClick: () -> Unit)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SongArt(uriString = song.artworkUri?.takeIf { it.isNotBlank() } ?: song.uriString, size = 44.dp)
-        Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+        SongArt(uriString = song.preferredArtworkUri(), size = 44.dp)
+        Column(modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
             Text(
                 text = song.title,
                 style = MaterialTheme.typography.bodyMedium,
@@ -165,11 +167,17 @@ private fun ArtistTrackRow(song: Song, isTopTrack: Boolean, onClick: () -> Unit)
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(
-            text = song.duration.toMinutesSeconds(),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SongSourceIcons(song = song)
+            Text(
+                text = song.duration.toMinutesSeconds(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

@@ -1,9 +1,11 @@
 package com.necroware.terminusplayer.ui.screens.albumdetail
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
 import com.necroware.terminusplayer.data.repository.GroupListenStats
 import com.necroware.terminusplayer.data.repository.MusicRepository
 import com.necroware.terminusplayer.data.repository.StatsRepository
@@ -12,7 +14,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -45,32 +46,34 @@ class AlbumDetailViewModel @Inject constructor(
     val uiState: StateFlow<AlbumDetailUiState> = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            if (albumTitle.isBlank()) {
-                _uiState.value = AlbumDetailUiState(
-                    isLoading = false,
-                    errorMessage = "Album details are unavailable.",
-                    albumTitle = "Unavailable"
-                )
-                return@launch
-            }
-            val songs = repository.getSongsForAlbum(albumTitle)
-            val stats = statsRepository.getStatsForAlbum(albumTitle)
-            val topSongTitle = stats.topSongId?.let { id -> songs.firstOrNull { it.id == id }?.title }
-
+        if (albumTitle.isBlank()) {
             _uiState.value = AlbumDetailUiState(
                 isLoading = false,
-                // Representative albumId (first song's) purely for legacy
-                // reference — actual art now loads per-file via
-                // representativeUriString (see SongArt.kt for why).
-                albumId = songs.firstOrNull()?.albumId ?: "",
-                representativeUriString = songs.firstOrNull()?.uriString.orEmpty(),
-                albumTitle = songs.firstOrNull()?.album ?: albumTitle,
-                artist = songs.firstOrNull()?.artist.orEmpty(),
-                songs = songs,
-                stats = stats,
-                topSongTitle = topSongTitle
+                errorMessage = "Album details are unavailable.",
+                albumTitle = "Unavailable"
             )
+        } else {
+            viewModelScope.launch {
+                var stats: GroupListenStats? = null
+                repository.observeSongsForAlbum(albumTitle).collect { songs ->
+                    val currentStats = stats ?: statsRepository.getStatsForAlbum(albumTitle).also { stats = it }
+                    val topSongTitle = currentStats.topSongId?.let { id -> songs.firstOrNull { it.id == id }?.title }
+                    val representativeArt = songs.firstNotNullOfOrNull {
+                        it.artworkUri?.takeIf(::isDisplayableArtworkUri)
+                    } ?: songs.firstOrNull()?.uriString.orEmpty()
+
+                    _uiState.value = AlbumDetailUiState(
+                        isLoading = false,
+                        albumId = songs.firstOrNull()?.albumId ?: "",
+                        representativeUriString = representativeArt,
+                        albumTitle = songs.firstOrNull()?.album ?: albumTitle,
+                        artist = songs.firstOrNull()?.artist.orEmpty(),
+                        songs = songs,
+                        stats = currentStats,
+                        topSongTitle = topSongTitle
+                    )
+                }
+            }
         }
     }
 

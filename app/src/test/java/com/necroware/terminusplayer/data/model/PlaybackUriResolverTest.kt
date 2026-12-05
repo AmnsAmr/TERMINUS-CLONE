@@ -1,7 +1,9 @@
 package com.necroware.terminusplayer.data.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackUriResolverTest {
@@ -68,5 +70,36 @@ class PlaybackUriResolverTest {
             "content://download/youtube_123",
             resolveTrackPlaybackUri("content://download/youtube_123", true, "youtube", "", false, "https://rr1---sn.googlevideo.com/videoplayback?id=123")
         )
+    }
+
+    @Test
+    fun isSongPlayableOfflineChecksLocalProviderOrDownload() {
+        val remoteOnly = Song(
+            id = "navidrome:1",
+            providerId = "navidrome",
+            providerRemoteId = "1",
+            title = "Track 1",
+            artist = "Artist",
+            album = "Album",
+            albumId = "a1",
+            duration = 180_000L,
+            uriString = "terminus://1",
+            downloadedUri = null
+        )
+        assertFalse(isSongPlayableOffline(remoteOnly))
+
+        val downloadedRemote = remoteOnly.copy(downloadedUri = "content://downloads/track1.mp3")
+        assertTrue(isSongPlayableOffline(downloadedRemote))
+
+        val localSong = remoteOnly.copy(
+            id = "local:1",
+            providerId = "local",
+            uriString = "content://media/external/audio/1",
+            downloadedUri = null
+        )
+        assertTrue(isSongPlayableOffline(localSong))
+
+        val emptyLocalUri = localSong.copy(uriString = "")
+        assertFalse(isSongPlayableOffline(emptyLocalUri))
     }
 }

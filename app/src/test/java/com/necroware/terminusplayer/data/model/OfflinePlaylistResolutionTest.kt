@@ -204,6 +204,34 @@ class OfflinePlaylistResolutionTest {
         assertTrue(resolvedWithLikedServer.first().isLiked)
     }
 
+    @Test
+    fun preservesAllPlaylistTracksEvenWhenOnlyOneIsOfflinePlayable() {
+        // A playlist with 5 tracks where only track 3 has an offline match on disk
+        val s1 = song("navidrome:1", "navidrome", "1", "Song 1", "Artist 1")
+        val s2 = song("navidrome:2", "navidrome", "2", "Song 2", "Artist 2")
+        val s3 = song("navidrome:3", "navidrome", "3", "Song 3", "Artist 3")
+        val s4 = song("navidrome:4", "navidrome", "4", "Song 4", "Artist 4")
+        val s5 = song("navidrome:5", "navidrome", "5", "Song 5", "Artist 5")
+
+        val local3 = localEntity("local:3", "local-3", "Song 3", "Artist 3", navidromeId = "3")
+
+        val resolved = resolveOfflineSongMatches(
+            songs = listOf(s1, s2, s3, s4, s5),
+            localEntities = listOf(local3),
+            likedSongIds = emptySet(),
+            isAlreadyPlayable = { false }
+        )
+
+        // All 5 tracks must be retained; offline mode must never truncate or hide tracks
+        assertEquals(5, resolved.size)
+        assertEquals("navidrome:1", resolved[0].id)
+        assertEquals("navidrome:2", resolved[1].id)
+        assertEquals("local:3", resolved[2].id)
+        assertEquals("local", resolved[2].providerId)
+        assertEquals("navidrome:4", resolved[3].id)
+        assertEquals("navidrome:5", resolved[4].id)
+    }
+
     private fun song(
         id: String,
         providerId: String,

@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.necroware.terminusplayer.data.model.Song
 import com.necroware.terminusplayer.ui.TestTags
 import com.necroware.terminusplayer.ui.components.SongArt
+import com.necroware.terminusplayer.ui.components.SongSourceIcons
 import com.necroware.terminusplayer.ui.components.TerminalBorder
 import com.necroware.terminusplayer.ui.components.TerminalState
 import com.necroware.terminusplayer.util.toMinutesSeconds
@@ -167,7 +168,7 @@ private fun AlbumTrackRow(song: Song, isTopTrack: Boolean, onClick: () -> Unit) 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(end = 12.dp)
         )
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
                 text = song.title,
                 style = MaterialTheme.typography.bodyMedium,
@@ -176,11 +177,17 @@ private fun AlbumTrackRow(song: Song, isTopTrack: Boolean, onClick: () -> Unit) 
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(
-            text = song.duration.toMinutesSeconds(),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SongSourceIcons(song = song)
+            Text(
+                text = song.duration.toMinutesSeconds(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

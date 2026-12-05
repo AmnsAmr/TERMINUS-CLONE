@@ -58,6 +58,8 @@ import com.necroware.terminusplayer.ui.components.FullTransportControls
 import com.necroware.terminusplayer.ui.components.PlaybackArt
 import com.necroware.terminusplayer.ui.components.PrefetchSwipeArt
 import com.necroware.terminusplayer.ui.components.SongArt
+import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
+import com.necroware.terminusplayer.data.repository.enrichment.MetadataEnrichmentStage
 import com.necroware.terminusplayer.ui.components.SwipeSkipPager
 import com.necroware.terminusplayer.ui.components.rememberSwipeSkipState
 import com.necroware.terminusplayer.ui.components.swipeToSkip
@@ -88,6 +90,8 @@ import com.necroware.terminusplayer.ui.components.TerminalBorder
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
 
 @Composable
 private fun rememberSmoothPosition(
@@ -326,6 +330,7 @@ internal fun NowPlayingScreen(
     val swipeNeighbours by viewModel.swipeNeighbours.collectAsStateWithLifecycle()
     val lastRemovedFromQueue by viewModel.lastRemoved.collectAsStateWithLifecycle()
     val waveformData by viewModel.waveformData.collectAsStateWithLifecycle()
+    val enrichmentState by viewModel.currentEnrichmentState.collectAsStateWithLifecycle()
     val haptic = rememberTerminalHaptics(prefs.terminalHaptics)
 
     val preparingSelection = pendingSong != null
@@ -333,10 +338,11 @@ internal fun NowPlayingScreen(
     val displayArtist = pendingSong?.artist ?: nowPlaying.artist
     val displayDurationMs = pendingSong?.duration ?: nowPlaying.durationMs
     val displaySongUri = pendingSong?.uriString ?: currentSongUri.orEmpty()
-    val targetArtUri = pendingSong?.artworkUri?.takeIf { it.isNotBlank() }
-        ?: nowPlaying.artworkUri?.takeIf { it.isNotBlank() }
-        ?: displaySongUri.takeIf { it.isNotBlank() }
-        ?: nowPlaying.mediaId?.let { if (it.startsWith("terminus://")) it else "terminus://$it" }
+    val targetArtUri = pendingSong?.artworkUri?.takeIf(::isDisplayableArtworkUri)
+        ?: nowPlaying.artworkUri?.takeIf(::isDisplayableArtworkUri)
+        ?: displaySongUri.takeIf(::isDisplayableArtworkUri)
+        ?: nowPlaying.mediaId?.takeIf { !it.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX) }
+            ?.let { if (it.startsWith("terminus://")) it else "terminus://$it" }
     val displayIsPlaying = !preparingSelection && nowPlaying.isPlaying
     // This screen is composed only while the player panel is open, so "visible" is implied.
     // Collecting is what starts audio analysis; one collection feeds every visualizer here.
@@ -500,284 +506,376 @@ internal fun NowPlayingScreen(
                         }
                     }
 
-            // Playback Art / Song Art
-            if (artStyle == com.necroware.terminusplayer.data.prefs.PlaybackArtStyle.VISUALIZER) {
-                // Continuous across tracks, so it stays outside the per-track swap animation.
-                WarpVisualizer(
-                    spectrum = spectrum,
-                    active = visualizerActive,
-                    accent = activeAccent,
-                    size = 300.dp,
-                    presetId = prefs.warpPresetId,
-                    presetSettings = WarpPresetSettings(prefs.warpAutoCycle, prefs.warpCycleSeconds, prefs.warpPresetLocked),
-                    onPresetShown = viewModel::setWarpPresetId,
-                    modifier = Modifier.testTag(TestTags.NOW_PLAYING_ART).padding(top = 20.dp, bottom = 20.dp).then(transition.drag).then(transition.art)
-                )
-            } else {
-                PrefetchSwipeArt(swipeNeighbours, ArtSize)
-                // Swiping left shows the next cover entering from the right edge, right shows the previous
-                // one; covers are a screen width apart so they enter and leave from the screen edges.
-                SwipeSkipPager(
-                    state = artSwipe,
-                    currentId = trackDisplay.id,
-                    pageDistancePx = screenWidthPx,
-                    modifier = Modifier
-                        .testTag(TestTags.NOW_PLAYING_ART)
-                        .padding(top = 20.dp, bottom = 20.dp)
-                        // Vertical drag (collapse) first, horizontal swipe inside it: whichever axis
-                        // dominates after touch slop takes the gesture.
-                        .then(transition.drag)
-                        .swipeToSkip(
-                            state = artSwipe,
-                            enabled = !preparingSelection && screenWidthPx > 0f,
-                            neighbours = swipeNeighbours,
-                            pageDistancePx = screenWidthPx,
-                            commitDistancePx = screenWidthPx * ART_SWIPE_COMMIT_FRACTION,
-                            settleSpec = motion.panel.floatSpec,
-                            onCommit = { toNext ->
-                                haptic(true)
-                                viewModel.swipeSkip(toNext)
-                            }
+                    // Playback Art / Song Art
+                    if (artStyle == com.necroware.terminusplayer.data.prefs.PlaybackArtStyle.VISUALIZER) {
+                        // Continuous across tracks, so it stays outside the per-track swap animation.
+                        WarpVisualizer(
+                            spectrum = spectrum,
+                            active = visualizerActive,
+                            accent = activeAccent,
+                            size = 300.dp,
+                            presetId = prefs.warpPresetId,
+                            presetSettings = WarpPresetSettings(prefs.warpAutoCycle, prefs.warpCycleSeconds, prefs.warpPresetLocked),
+                            onPresetShown = viewModel::setWarpPresetId,
+                            modifier = Modifier.testTag(TestTags.NOW_PLAYING_ART).padding(top = 20.dp, bottom = 20.dp).then(transition.drag).then(transition.art)
                         )
-                        .then(transition.art),
-                    neighbour = { track ->
-                        TrackArt(artStyle, track.artUri, track.title, track.artist, isPlaying = false, crossfadeMs = 0, motionPreference)
+                    } else {
+                        PrefetchSwipeArt(swipeNeighbours, ArtSize)
+                        // Swiping left shows the next cover entering from the right edge, right shows the previous
+                        // one; covers are a screen width apart so they enter and leave from the screen edges.
+                        SwipeSkipPager(
+                            state = artSwipe,
+                            currentId = trackDisplay.id,
+                            pageDistancePx = screenWidthPx,
+                            modifier = Modifier
+                                .testTag(TestTags.NOW_PLAYING_ART)
+                                .padding(top = 20.dp, bottom = 20.dp)
+                                // Vertical drag (collapse) first, horizontal swipe inside it: whichever axis
+                                // dominates after touch slop takes the gesture.
+                                .then(transition.drag)
+                                .swipeToSkip(
+                                    state = artSwipe,
+                                    enabled = !preparingSelection && screenWidthPx > 0f,
+                                    neighbours = swipeNeighbours,
+                                    pageDistancePx = screenWidthPx,
+                                    commitDistancePx = screenWidthPx * ART_SWIPE_COMMIT_FRACTION,
+                                    settleSpec = motion.panel.floatSpec,
+                                    onCommit = { toNext ->
+                                        haptic(true)
+                                        viewModel.swipeSkip(toNext)
+                                    }
+                                )
+                                .then(transition.art),
+                            neighbour = { track ->
+                                TrackArt(artStyle, track.artUri, track.title, track.artist, isPlaying = false, crossfadeMs = 0, motionPreference)
+                            }
+                        ) {
+                            AnimatedContent(
+                                targetState = trackDisplay,
+                                contentKey = { it.id },
+                                transitionSpec = {
+                                    if (targetState.viaSwipe) NoTrackTransform
+                                    else trackSwapTransform(motion.transition, targetState.direction)
+                                },
+                                label = "trackArt"
+                            ) { track ->
+                                TrackArt(artStyle, track.artUri, track.title, track.artist, displayIsPlaying, motion.crossfadeMs, motionPreference)
+                            }
+                        }
                     }
-                ) {
+
                     AnimatedContent(
                         targetState = trackDisplay,
                         contentKey = { it.id },
                         transitionSpec = {
-                            if (targetState.viaSwipe) NoTrackTransform
+                            if (targetState.viaSwipe) trackFadeTransform(motion.transition)
                             else trackSwapTransform(motion.transition, targetState.direction)
                         },
-                        label = "trackArt"
+                        modifier = transition.title,
+                        label = "trackTitle"
                     ) { track ->
-                        TrackArt(artStyle, track.artUri, track.title, track.artist, displayIsPlaying, motion.crossfadeMs, motionPreference)
+                        Text(
+                            text = track.title.ifBlank { "—" },
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                }
-            }
-
-            AnimatedContent(
-                targetState = trackDisplay,
-                contentKey = { it.id },
-                transitionSpec = {
-                    if (targetState.viaSwipe) trackFadeTransform(motion.transition)
-                    else trackSwapTransform(motion.transition, targetState.direction)
-                },
-                modifier = transition.title,
-                label = "trackTitle"
-            ) { track ->
-                Text(
-                    text = track.title.ifBlank { "—" },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            // Everything below the title fades in together while the player panel opens.
-            Column(
-                modifier = Modifier.fillMaxWidth().then(transition.content),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-            AnimatedContent(
-                targetState = trackDisplay,
-                contentKey = { it.id },
-                transitionSpec = {
-                    if (targetState.viaSwipe) trackFadeTransform(motion.transition)
-                    else trackSwapTransform(motion.transition, targetState.direction)
-                },
-                label = "trackArtist"
-            ) { track ->
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text(
-                text = if (preparingSelection) {
-                    pendingPlaybackError?.let { "UNABLE TO START · $it" } ?: "PREPARING TRACK…"
-                } else " ",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (pendingPlaybackError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().height(18.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-
-            PlaybackProgressSection(
-                positionMs = displayPositionMs,
-                durationMs = displayDurationMs,
-                isPlaying = displayIsPlaying,
-                motionPreference = motionPreference,
-                enabled = !preparingSelection,
-                waveformData = waveformData,
-                waveformEnabled = prefs.waveformSeekBarEnabled,
-                onSeek = {
-                    haptic(true)
-                    viewModel.seekTo(it)
-                }
-            )
-
-            FullTransportControls(
-                // Play intent, not isPlaying: the glyph must not morph to play while a skip buffers.
-                isPlaying = !preparingSelection && !nowPlaying.showPlayButton,
-                morphMs = motion.glyphMorphMs,
-                shuffleEnabled = !preparingSelection && nowPlaying.shuffleEnabled,
-                repeatMode = if (preparingSelection) androidx.media3.common.Player.REPEAT_MODE_OFF else nowPlaying.repeatMode,
-                onTogglePlayPause = {
-                    haptic(false)
-                    viewModel.togglePlayPause()
-                },
-                onSkipNext = {
-                    haptic(true)
-                    viewModel.skipToNext()
-                },
-                onSkipPrevious = {
-                    haptic(true)
-                    viewModel.skipToPrevious()
-                },
-                onToggleShuffle = {
-                    haptic(false)
-                    viewModel.toggleShuffle()
-                },
-                onCycleRepeat = {
-                    haptic(false)
-                    viewModel.cycleRepeatMode()
-                },
-                modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
-                enabled = !preparingSelection
-            )
-
-            SleepTimerControl(
-                remainingMs = sleepTimerRemainingMs,
-                onStart = viewModel::startSleepTimer,
-                onCancel = viewModel::cancelSleepTimer
-            )
-
-            val displaySizeBytes = pendingSong?.sizeBytes ?: nowPlaying.sizeBytes
-            val kbps = if (preparingSelection) null else nowPlaying.bitrateKbps.takeIf { it > 0 }
-                ?: estimateKbpsFromSize(displaySizeBytes, displayDurationMs).takeIf { it > 0 }
-            val bufferAheadSec = if (preparingSelection) 0L else ((bufferedPositionMs - displayPositionMs) / 1000L).coerceAtLeast(0L)
-            AudioMonitorCard(
-                codecLabel = if (preparingSelection) "—" else nowPlaying.codecLabel,
-                bitDepthLabel = if (preparingSelection) "—" else nowPlaying.bitDepthLabel,
-                kbpsLabel = kbps?.toString() ?: "—",
-                sizeLabel = sizeLabelFromBytes(displaySizeBytes),
-                isLossless = !preparingSelection && nowPlaying.isLossless,
-                repeatMode = if (preparingSelection) androidx.media3.common.Player.REPEAT_MODE_OFF else nowPlaying.repeatMode,
-                isPlaying = displayIsPlaying,
-                motionPreference = motionPreference,
-                telemetryMode = prefs.hudTelemetryMode,
-                sampleRateLabel = if (preparingSelection) "—" else nowPlaying.sampleRateLabel,
-                audioSessionId = if (preparingSelection) -1 else nowPlaying.audioSessionId,
-                channelCount = if (preparingSelection) 2 else nowPlaying.channelCount,
-                bufferRemainingSec = bufferAheadSec,
-                serverPingMs = if (preparingSelection) null else serverPingMs,
-                visualizerStyle = prefs.visualizerStyle,
-                eqStatusLabel = if (preparingSelection) "—" else nowPlaying.eqStatusLabel,
-                spectrum = spectrum,
-                visualizerActive = visualizerActive,
-                modifier = Modifier.padding(top = 24.dp, bottom = 24.dp)
-            )
-
-            val lyrics = if (preparingSelection) null else currentLyrics
-            if (lyrics != null && lyrics.lines.isNotEmpty()) {
-                val lyricsScrollConnection = remember(lyricsExpanded, lyrics) {
-                    object : NestedScrollConnection {
-                        override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                            if (lyrics.lines.any { it.startMs > 0L } && !lyricsExpanded && available.y < 0f) {
-                                lyricsExpanded = true
-                            }
-                            return androidx.compose.ui.geometry.Offset.Zero
+                    // Everything below the title fades in together while the player panel opens.
+                    Column(
+                        modifier = Modifier.fillMaxWidth().then(transition.content),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        AnimatedContent(
+                            targetState = trackDisplay,
+                            contentKey = { it.id },
+                            transitionSpec = {
+                                if (targetState.viaSwipe) trackFadeTransform(motion.transition)
+                                else trackSwapTransform(motion.transition, targetState.direction)
+                            },
+                            label = "trackArtist"
+                        ) { track ->
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
-                }
-                TerminalBorder(
-                    modifier = Modifier
-                        .nestedScroll(lyricsScrollConnection)
-                        .fillMaxWidth()
-                        .height(if (lyricsExpanded) (screenHeightPx / androidx.compose.ui.platform.LocalDensity.current.density).dp * 0.9f else 300.dp)
-                        .animateContentSize(tween(if (motionPreference == MotionPreference.OFF) 0 else 260))
-                        .padding(bottom = 24.dp)
-                ) {
-                androidx.compose.runtime.key(lyrics) {
-                    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-                    val isSynced = remember(lyrics) { lyrics.lines.any { it.startMs > 0L } }
-                    val activeIndex = if (isSynced) {
-                        lyrics.lines.indexOfLast { it.startMs <= positionMs }
-                    } else {
-                        -1
-                    }
-                    
-                    LaunchedEffect(activeIndex, motionPreference) {
-                        if (activeIndex >= 0 && !listState.isScrollInProgress) {
-                            val centerOffset = -(listState.layoutInfo.viewportSize.height / 3)
-                            if (motionPreference == MotionPreference.OFF) {
-                                listState.scrollToItem(activeIndex.coerceAtLeast(0), centerOffset)
-                            } else {
-                                listState.animateScrollToItem(activeIndex.coerceAtLeast(0), centerOffset)
-                            }
+                        val statusText = when {
+                            preparingSelection -> pendingPlaybackError?.let { "UNABLE TO START · $it" } ?: "PREPARING TRACK…"
+                            selectedSongIsExternal -> " "
+                            else -> enrichmentState.nowPlayingStatusText() ?: " "
                         }
-                    }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                preparingSelection && pendingPlaybackError != null -> MaterialTheme.colorScheme.error
+                                !preparingSelection && enrichmentState.metadataStage == MetadataEnrichmentStage.ENRICHING ->
+                                    MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().height(18.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
 
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f).clickable { lyricsExpanded = !lyricsExpanded }.padding(vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "> LYRICS",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = if (isSynced) "SYNCED · TAP A LINE TO SEEK" else "PLAIN TEXT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        PlaybackProgressSection(
+                            positionMs = displayPositionMs,
+                            durationMs = displayDurationMs,
+                            isPlaying = displayIsPlaying,
+                            motionPreference = motionPreference,
+                            enabled = !preparingSelection,
+                            waveformData = waveformData,
+                            waveformEnabled = prefs.waveformSeekBarEnabled,
+                            onSeek = {
+                                haptic(true)
+                                viewModel.seekTo(it)
                             }
-                        }
-                        androidx.compose.foundation.lazy.LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            itemsIndexed(lyrics.lines) { index, line ->
-                                val isActive = isSynced && index == activeIndex
-                                Text(
-                                    text = line.text.ifBlank { " " },
-                                    style = if (isActive) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isActive) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                            else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .clickable(enabled = isSynced) {
-                                            viewModel.seekTo(line.startMs)
+                        )
+
+                        FullTransportControls(
+                            // Play intent, not isPlaying: the glyph must not morph to play while a skip buffers.
+                            isPlaying = !preparingSelection && !nowPlaying.showPlayButton,
+                            morphMs = motion.glyphMorphMs,
+                            shuffleEnabled = !preparingSelection && nowPlaying.shuffleEnabled,
+                            repeatMode = if (preparingSelection) androidx.media3.common.Player.REPEAT_MODE_OFF else nowPlaying.repeatMode,
+                            onTogglePlayPause = {
+                                haptic(false)
+                                viewModel.togglePlayPause()
+                            },
+                            onSkipNext = {
+                                haptic(true)
+                                viewModel.skipToNext()
+                            },
+                            onSkipPrevious = {
+                                haptic(true)
+                                viewModel.skipToPrevious()
+                            },
+                            onToggleShuffle = {
+                                haptic(false)
+                                viewModel.toggleShuffle()
+                            },
+                            onCycleRepeat = {
+                                haptic(false)
+                                viewModel.cycleRepeatMode()
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+                            enabled = !preparingSelection
+                        )
+
+                        SleepTimerControl(
+                            remainingMs = sleepTimerRemainingMs,
+                            onStart = viewModel::startSleepTimer,
+                            onCancel = viewModel::cancelSleepTimer
+                        )
+
+                        val displaySizeBytes = pendingSong?.sizeBytes ?: nowPlaying.sizeBytes
+                        val kbps = if (preparingSelection) null else nowPlaying.bitrateKbps.takeIf { it > 0 }
+                            ?: estimateKbpsFromSize(displaySizeBytes, displayDurationMs).takeIf { it > 0 }
+                        val bufferAheadSec = if (preparingSelection) 0L else ((bufferedPositionMs - displayPositionMs) / 1000L).coerceAtLeast(0L)
+                        AudioMonitorCard(
+                            codecLabel = if (preparingSelection) "—" else nowPlaying.codecLabel,
+                            bitDepthLabel = if (preparingSelection) "—" else nowPlaying.bitDepthLabel,
+                            kbpsLabel = kbps?.toString() ?: "—",
+                            sizeLabel = sizeLabelFromBytes(displaySizeBytes),
+                            isLossless = !preparingSelection && nowPlaying.isLossless,
+                            repeatMode = if (preparingSelection) androidx.media3.common.Player.REPEAT_MODE_OFF else nowPlaying.repeatMode,
+                            isPlaying = displayIsPlaying,
+                            motionPreference = motionPreference,
+                            telemetryMode = prefs.hudTelemetryMode,
+                            sampleRateLabel = if (preparingSelection) "—" else nowPlaying.sampleRateLabel,
+                            audioSessionId = if (preparingSelection) -1 else nowPlaying.audioSessionId,
+                            channelCount = if (preparingSelection) 2 else nowPlaying.channelCount,
+                            bufferRemainingSec = bufferAheadSec,
+                            serverPingMs = if (preparingSelection) null else serverPingMs,
+                            visualizerStyle = prefs.visualizerStyle,
+                            eqStatusLabel = if (preparingSelection) "—" else nowPlaying.eqStatusLabel,
+                            spectrum = spectrum,
+                            visualizerActive = visualizerActive,
+                            modifier = Modifier.padding(top = 24.dp, bottom = 24.dp)
+                        )
+
+                        val lyrics = if (preparingSelection) null else currentLyrics
+                        if (lyrics != null && lyrics.lines.isNotEmpty()) {
+                            val lyricsScrollConnection = remember(lyricsExpanded, lyrics) {
+                                object : NestedScrollConnection {
+                                    override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                                        if (lyrics.isSynchronized && !lyricsExpanded && available.y < 0f) {
+                                            lyricsExpanded = true
                                         }
-                                        .padding(vertical = 8.dp, horizontal = 8.dp)
+                                        return androidx.compose.ui.geometry.Offset.Zero
+                                    }
+                                }
+                            }
+                            TerminalBorder(
+                                modifier = Modifier
+                                    .nestedScroll(lyricsScrollConnection)
+                                    .fillMaxWidth()
+                                    .height(if (lyricsExpanded) (screenHeightPx / androidx.compose.ui.platform.LocalDensity.current.density).dp * 0.9f else 300.dp)
+                                    .animateContentSize(tween(if (motionPreference == MotionPreference.OFF) 0 else 260))
+                                    .padding(bottom = 24.dp)
+                            ) {
+                                androidx.compose.runtime.key(lyrics) {
+                                    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                                    val isSynced = lyrics.isSynchronized
+                                    val hasWordTiming = remember(lyrics) { lyrics.hasWordTiming }
+                                    val lyricPositionState = rememberSmoothPosition(
+                                        actualPositionMs = displayPositionMs,
+                                        isPlaying = displayIsPlaying,
+                                        animate = hasWordTiming && displayIsPlaying
+                                    )
+                                    val activeIndex by remember(lyrics, isSynced) {
+                                        androidx.compose.runtime.derivedStateOf {
+                                            if (isSynced) {
+                                                lyrics.lines.indexOfLast { it.startMs <= lyricPositionState.value }
+                                            } else {
+                                                -1
+                                            }
+                                        }
+                                    }
+
+                                    LaunchedEffect(lyrics, activeIndex, motionPreference) {
+                                        if (activeIndex >= 0 && !listState.isScrollInProgress) {
+                                            val centerOffset = -(listState.layoutInfo.viewportSize.height / 3)
+                                            if (motionPreference == MotionPreference.OFF) {
+                                                listState.scrollToItem(activeIndex.coerceAtLeast(0), centerOffset)
+                                            } else {
+                                                listState.animateScrollToItem(activeIndex.coerceAtLeast(0), centerOffset)
+                                            }
+                                        }
+                                    }
+
+                                    Column {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f).clickable { lyricsExpanded = !lyricsExpanded }.padding(vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "> LYRICS",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        hasWordTiming -> "KARAOKE · TAP A LINE TO SEEK"
+                                                        isSynced -> "SYNCED · TAP A LINE TO SEEK"
+                                                        else -> "PLAIN TEXT"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        androidx.compose.foundation.lazy.LazyColumn(
+                                            state = listState,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            itemsIndexed(lyrics.lines) { index, line ->
+                                                val isActive = isSynced && index == activeIndex
+                                                val activeWordIndex by remember(isActive, line) {
+                                                    androidx.compose.runtime.derivedStateOf {
+                                                        if (isActive && line.words.isNotEmpty()) {
+                                                            line.words.indexOfLast { it.startMs <= lyricPositionState.value }
+                                                        } else {
+                                                            -1
+                                                        }
+                                                    }
+                                                }
+                                                val lyricText = androidx.compose.ui.text.buildAnnotatedString {
+                                                    if (line.words.isEmpty()) {
+                                                        append(line.text.ifBlank { " " })
+                                                        if (isActive) {
+                                                            addStyle(
+                                                                androidx.compose.ui.text.SpanStyle(
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                                                ),
+                                                                0,
+                                                                length
+                                                            )
+                                                        }
+                                                    } else {
+                                                        line.words.forEachIndexed { wordIndex, word ->
+                                                            val start = length
+                                                            append(word.text)
+
+                                                            if (isActive && wordIndex <= activeWordIndex) {
+                                                                val isCurrentWord = wordIndex == activeWordIndex
+                                                                val highlightEnd = start + word.text.trimEnd().length
+
+                                                                if (highlightEnd > start) {
+                                                                    addStyle(
+                                                                        SpanStyle(
+                                                                            color = MaterialTheme.colorScheme.primary,
+                                                                            background = if (isCurrentWord) {
+                                                                                MaterialTheme.colorScheme.primary.copy(
+                                                                                    alpha = 0.18f
+                                                                                )
+                                                                            } else {
+                                                                                Color.Transparent
+                                                                            },
+                                                                            fontWeight = if (isCurrentWord) {
+                                                                                FontWeight.Bold
+                                                                            } else {
+                                                                                FontWeight.Normal
+                                                                            }
+                                                                        ),
+                                                                        start,
+                                                                        highlightEnd
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                Text(
+                                                    text = lyricText,
+                                                    style = if (isActive) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isActive && line.words.isEmpty()) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                                    color = if (isActive && line.words.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(
+                                                            if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                                            else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+                                                            RoundedCornerShape(8.dp)
+                                                        )
+                                                        .clickable(enabled = isSynced) {
+                                                            viewModel.seekTo(line.startMs)
+                                                        }
+                                                        .padding(vertical = 8.dp, horizontal = 8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (!preparingSelection && !selectedSongIsExternal) {
+                            TerminalBorder(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                                Text(
+                                    text = enrichmentState.lyricsPlaceholderText(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (enrichmentState.lyricsStage == com.necroware.terminusplayer.data.repository.enrichment.LyricsEnrichmentStage.CHECKING) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(vertical = 4.dp)
                                 )
                             }
                         }
                     }
                 }
             }
-            }
-            }
-        }
-        }
         }
         CompositionLocalProvider(LocalAppPalette provides themedPalette) {
             MaterialTheme(colorScheme = themedColorScheme) {

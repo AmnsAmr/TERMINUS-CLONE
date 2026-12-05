@@ -6,6 +6,7 @@ import com.necroware.terminusplayer.data.prefs.SystemPowerSaverState
 import com.necroware.terminusplayer.data.prefs.UserPreferences
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.repository.MusicRepository
+import com.necroware.terminusplayer.data.repository.enrichment.MetadataEnrichmentRepository
 import com.necroware.terminusplayer.data.updater.AppUpdateRepository
 import com.necroware.terminusplayer.data.updater.UpdateState
 import io.mockk.coEvery
@@ -36,6 +37,7 @@ class SettingsViewModelTest {
     private lateinit var preferencesRepository: UserPreferencesRepository
     private lateinit var powerSaverState: SystemPowerSaverState
     private lateinit var updateRepository: AppUpdateRepository
+    private lateinit var enrichmentRepository: MetadataEnrichmentRepository
 
     private lateinit var viewModel: SettingsViewModel
 
@@ -47,17 +49,21 @@ class SettingsViewModelTest {
         preferencesRepository = mockk(relaxed = true)
         powerSaverState = mockk(relaxed = true)
         updateRepository = mockk(relaxed = true)
+        enrichmentRepository = mockk(relaxed = true)
 
         every { preferencesRepository.preferences } returns MutableStateFlow(UserPreferences())
         every { updateRepository.updateState } returns MutableStateFlow(UpdateState.Idle)
         every { powerSaverState.enabled } returns MutableStateFlow(false)
+        every { enrichmentRepository.fingerprintingAvailability() } returns (false to "Native Chromaprint library is not bundled in this build")
+        every { enrichmentRepository.observePendingReviewSuggestions() } returns MutableStateFlow(emptyList())
 
         viewModel = SettingsViewModel(
             context = context,
             repository = repository,
             preferencesRepository = preferencesRepository,
             powerSaverState = powerSaverState,
-            updateRepository = updateRepository
+            updateRepository = updateRepository,
+            enrichmentRepository = enrichmentRepository
         )
     }
 

@@ -68,7 +68,8 @@ class UploadViewModel @Inject constructor(
                     .map { it.title.lowercase(java.util.Locale.ROOT) to it.artist.lowercase(java.util.Locale.ROOT) }
                     .toHashSet()
                 val notOnServer = localSongs.filter { localSong ->
-                    (localSong.title.lowercase(java.util.Locale.ROOT) to localSong.artist.lowercase(java.util.Locale.ROOT)) !in serverTracks
+                    localSong.navidromeId.isNullOrBlank() &&
+                        (localSong.title.lowercase(java.util.Locale.ROOT) to localSong.artist.lowercase(java.util.Locale.ROOT)) !in serverTracks
                 }.map { it.toSong() }
 
                 val queuedIds = queue.map { it.songId }.toSet()

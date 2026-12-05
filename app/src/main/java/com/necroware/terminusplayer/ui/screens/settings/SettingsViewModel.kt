@@ -38,7 +38,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.necroware.terminusplayer.data.database.dao.PendingEnrichmentSuggestionRow
 import com.necroware.terminusplayer.data.model.ServerConnectionResult
+import com.necroware.terminusplayer.data.repository.enrichment.MetadataEnrichmentRepository
 import javax.inject.Inject
 
 sealed interface ServerTestStatus {
@@ -62,10 +64,18 @@ class SettingsViewModel @Inject constructor(
     private val repository: MusicRepository,
     private val preferencesRepository: UserPreferencesRepository,
     powerSaverState: SystemPowerSaverState,
-    private val updateRepository: AppUpdateRepository
+    private val updateRepository: AppUpdateRepository,
+    private val enrichmentRepository: MetadataEnrichmentRepository
 ) : ViewModel() {
 
     val updateState: StateFlow<UpdateState> = updateRepository.updateState
+
+    val fingerprintingAvailability: Pair<Boolean, String?> =
+        enrichmentRepository.fingerprintingAvailability()
+
+    val pendingSuggestions: StateFlow<List<PendingEnrichmentSuggestionRow>> =
+        enrichmentRepository.observePendingReviewSuggestions()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
@@ -368,6 +378,22 @@ class SettingsViewModel @Inject constructor(
 
     fun setAutoCheckUpdates(enabled: Boolean) = viewModelScope.launch {
         preferencesRepository.setAutoCheckUpdates(enabled)
+    }
+
+    fun setWriteEnrichedTagsToFiles(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setWriteEnrichedTagsToFiles(enabled)
+    }
+
+    fun setAcoustIdClientKey(key: String) = viewModelScope.launch {
+        preferencesRepository.setAcoustIdClientKey(key)
+    }
+
+    fun acceptEnrichmentSuggestion(songId: String) = viewModelScope.launch {
+        enrichmentRepository.acceptEnrichmentSuggestion(songId)
+    }
+
+    fun dismissEnrichmentSuggestion(songId: String) = viewModelScope.launch {
+        enrichmentRepository.dismissEnrichmentSuggestion(songId)
     }
 
     fun canRequestPackageInstalls(): Boolean = updateRepository.canRequestPackageInstalls()

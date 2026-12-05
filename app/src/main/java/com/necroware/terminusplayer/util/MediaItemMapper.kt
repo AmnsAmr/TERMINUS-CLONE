@@ -7,6 +7,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
 
 const val EXTERNAL_AUDIO_MEDIA_ID_PREFIX = "external-audio:"
 
@@ -30,7 +31,7 @@ fun Song.toMediaItem(): MediaItem {
         .setArtist(artist)
         .setAlbumTitle(album)
         .setDurationMs(duration.coerceAtLeast(0L))
-        .setArtworkUri(artworkUri?.takeIf { it.isNotBlank() }?.let(Uri::parse))
+        .setArtworkUri(artworkUri?.takeIf(::isDisplayableArtworkUri)?.let(Uri::parse))
         .setExtras(extras)
         .build()
 
@@ -42,6 +43,42 @@ fun Song.toMediaItem(): MediaItem {
 }
 
 fun List<Song>.toMediaItems(): List<MediaItem> = map { it.toMediaItem() }
+
+fun MediaItem.hasEquivalentSongMetadata(song: Song): Boolean {
+    val md = mediaMetadata
+    val expectedArtwork = song.artworkUri?.takeIf(::isDisplayableArtworkUri).orEmpty()
+    val currentArtwork = md.artworkUri?.toString().orEmpty()
+    return md.title?.toString().orEmpty() == song.title &&
+        md.artist?.toString().orEmpty() == song.artist &&
+        md.albumTitle?.toString().orEmpty() == song.album &&
+        currentArtwork == expectedArtwork &&
+        (md.durationMs ?: 0L) == song.duration.coerceAtLeast(0L) &&
+        (md.albumIdOrNull() ?: "") == song.albumId &&
+        (md.extras?.getString(EXTRA_FOLDER_PATH) ?: "") == song.folderPath &&
+        md.sizeBytesOrZero() == song.sizeBytes
+}
+
+@OptIn(UnstableApi::class)
+fun MediaItem.withUpdatedSongMetadata(song: Song): MediaItem {
+    val updatedExtras = Bundle(mediaMetadata.extras ?: Bundle()).apply {
+        putString(EXTRA_ALBUM_ID, song.albumId)
+        putLong(EXTRA_SIZE_BYTES, song.sizeBytes)
+        putString(EXTRA_PROVIDER_ID, song.providerId)
+        putString(EXTRA_FOLDER_PATH, song.folderPath)
+    }
+    val updatedMetadata = mediaMetadata.buildUpon()
+        .setTitle(song.title)
+        .setArtist(song.artist)
+        .setAlbumTitle(song.album)
+        .setDurationMs(song.duration.coerceAtLeast(0L))
+        .setArtworkUri(song.artworkUri?.takeIf(::isDisplayableArtworkUri)?.let(Uri::parse))
+        .setExtras(updatedExtras)
+        .build()
+    // Keep localConfiguration (stream URI, clipping, custom cache key) untouched.
+    return buildUpon()
+        .setMediaMetadata(updatedMetadata)
+        .build()
+}
 
 /** Reads the albumId stashed in MediaMetadata.extras, or null if absent/not a Song-derived item. */
 fun MediaMetadata.albumIdOrNull(): String? = extras?.getString(EXTRA_ALBUM_ID)

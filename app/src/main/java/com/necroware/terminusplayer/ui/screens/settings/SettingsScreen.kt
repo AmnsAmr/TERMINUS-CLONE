@@ -1,5 +1,6 @@
 package com.necroware.terminusplayer.ui.screens.settings
 
+import com.necroware.terminusplayer.data.database.dao.PendingEnrichmentSuggestionRow
 import com.necroware.terminusplayer.ui.components.TerminalActionText
 import com.necroware.terminusplayer.ui.components.TerminalToggleButton
 
@@ -111,6 +112,8 @@ fun SettingsScreen(
     val downloadFolderError by viewModel.downloadFolderError.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val serverTestStatus by viewModel.serverTestStatus.collectAsStateWithLifecycle()
+    val pendingSuggestions by viewModel.pendingSuggestions.collectAsStateWithLifecycle()
+    val fingerprintingAvailability = viewModel.fingerprintingAvailability
 
     val haptic = rememberTerminalHaptics(prefs.terminalHaptics)
     var expandedSections by remember { mutableStateOf(setOf<String>()) }
@@ -520,6 +523,28 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+        ),
+        SettingItemDef(
+            id = "METADATA ENRICHMENT",
+            category = SettingsCategory.LIBRARY,
+            symbol = "*",
+            label = "METADATA ENRICHMENT",
+            sublabel = "Local tag writeback, AcoustID status & suggestion review",
+            keywords = listOf("metadata", "enrichment", "tags", "acoustid", "chromaprint", "fingerprint", "review", "suggestions"),
+            badge = if (pendingSuggestions.isNotEmpty()) "${pendingSuggestions.size} REVIEW" else null,
+            content = {
+                MetadataEnrichmentSection(
+                    writeEnrichedTagsToFiles = prefs.writeEnrichedTagsToFiles,
+                    acoustIdClientKey = prefs.acoustIdClientKey,
+                    fingerprintingAvailable = fingerprintingAvailability.first,
+                    fingerprintingUnavailableReason = fingerprintingAvailability.second,
+                    pendingSuggestions = pendingSuggestions,
+                    onWriteEnrichedTagsChange = viewModel::setWriteEnrichedTagsToFiles,
+                    onAcoustIdKeySave = viewModel::setAcoustIdClientKey,
+                    onAcceptSuggestion = viewModel::acceptEnrichmentSuggestion,
+                    onDismissSuggestion = viewModel::dismissEnrichmentSuggestion
+                )
             }
         ),
 
@@ -2637,6 +2662,139 @@ private fun HudTelemetrySection(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetadataEnrichmentSection(
+    writeEnrichedTagsToFiles: Boolean,
+    acoustIdClientKey: String,
+    fingerprintingAvailable: Boolean,
+    fingerprintingUnavailableReason: String?,
+    pendingSuggestions: List<PendingEnrichmentSuggestionRow>,
+    onWriteEnrichedTagsChange: (Boolean) -> Unit,
+    onAcoustIdKeySave: (String) -> Unit,
+    onAcceptSuggestion: (String) -> Unit,
+    onDismissSuggestion: (String) -> Unit
+) {
+    var keyDraft by remember(acoustIdClientKey) { mutableStateOf(acoustIdClientKey) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ToggleRow(
+            label = "WRITE TAGS TO LOCAL FILES",
+            sublabel = "Updates writable MP3/FLAC/M4A tags when enriched. Skips streams and active playback.",
+            checked = writeEnrichedTagsToFiles,
+            onCheckedChange = onWriteEnrichedTagsChange
+        )
+
+        TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "ACOUSTID FINGERPRINTING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (fingerprintingAvailable) {
+                        "Status: Available (used as fallback when metadata search is insufficient)"
+                    } else {
+                        "Status: Unavailable (${fingerprintingUnavailableReason ?: "Chromaprint native library not bundled"}). MusicBrainz and Cover Art Archive enrichment continue to operate."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = {
+                        Text(
+                            text = "ACOUSTID CLIENT KEY (OPTIONAL)",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                    )
+                )
+                TerminalButton(
+                    text = "SAVE KEY",
+                    onClick = { onAcoustIdKeySave(keyDraft.trim()) },
+                    variant = TerminalButtonVariant.SECONDARY,
+                    modifier = Modifier.align(Alignment.End)
+                )
+            }
+        }
+
+        TerminalBorder(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "UNCERTAIN MATCH SUGGESTIONS (${pendingSuggestions.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (pendingSuggestions.isEmpty()) {
+                    Text(
+                        text = "// NO UNCERTAIN SUGGESTIONS AWAITING REVIEW",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    pendingSuggestions.take(10).forEach { suggestion ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${suggestion.currentTitle} — ${suggestion.currentArtist}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val diffLines = listOfNotNull(
+                                suggestion.suggestedTitle?.let { "Title: ${suggestion.currentTitle} -> $it" },
+                                suggestion.suggestedArtist?.let { "Artist: ${suggestion.currentArtist} -> $it" },
+                                suggestion.suggestedAlbum?.let { "Album: ${suggestion.currentAlbum} -> $it" },
+                                suggestion.suggestedYear?.let { "Year: ${suggestion.currentYear} -> $it" }
+                            )
+                            diffLines.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            Text(
+                                text = "${suggestion.decisionReason} (${(suggestion.suggestionConfidence * 100).toInt()}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TerminalActionText(
+                                    text = "[ ACCEPT ]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable { onAcceptSuggestion(suggestion.songId) }
+                                )
+                                TerminalActionText(
+                                    text = "[ DISMISS ]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.clickable { onDismissSuggestion(suggestion.songId) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

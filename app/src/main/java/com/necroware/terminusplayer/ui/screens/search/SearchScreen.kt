@@ -40,9 +40,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.necroware.terminusplayer.data.api.youtube.YouTubeSearchFilter
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.preferredArtworkUri
 import com.necroware.terminusplayer.ui.components.SongArt
+import com.necroware.terminusplayer.ui.components.SongSourceIcons
 import com.necroware.terminusplayer.ui.components.TerminalActionText
 import com.necroware.terminusplayer.ui.components.TerminalBorder
+import com.necroware.terminusplayer.ui.components.rememberSmoothFlingBehavior
 import com.necroware.terminusplayer.ui.components.TerminalSearchBar
 import com.necroware.terminusplayer.ui.components.TerminalState
 import com.necroware.terminusplayer.ui.components.highlightedText
@@ -283,7 +286,8 @@ fun SearchScreen(
                     )
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        flingBehavior = rememberSmoothFlingBehavior()
                     ) {
                         items(localResults, key = { it.id }) { song ->
                             SearchResultRow(song = song, query = query) { onSongClick(song, localResults) }
@@ -338,7 +342,8 @@ fun SearchScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            flingBehavior = rememberSmoothFlingBehavior()
                         ) {
                             items(youTubeResults, key = { it.id }) { song ->
                                 SearchResultRow(song = song, query = query) { onSongClick(song, youTubeResults) }
@@ -390,25 +395,15 @@ fun SearchScreen(
 private fun SearchResultRow(song: Song, query: String, onClick: () -> Unit) {
     TerminalBorder(modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SongArt(uriString = song.artworkUri?.takeIf { it.isNotBlank() } ?: song.uriString, size = 48.dp)
-            Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = highlightedText(song.title, query),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (song.providerId == "youtube") {
-                        Text(
-                            text = " [YT]",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
+            SongArt(uriString = song.preferredArtworkUri(), size = 48.dp)
+            Column(modifier = Modifier.padding(start = 12.dp, end = 8.dp).weight(1f)) {
+                Text(
+                    text = highlightedText(song.title, query),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = "${song.artist} · ${song.album} · ${song.duration.toMinutesSeconds()}",
                     style = MaterialTheme.typography.bodySmall,
@@ -417,6 +412,7 @@ private fun SearchResultRow(song: Song, query: String, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            SongSourceIcons(song = song)
         }
     }
 }

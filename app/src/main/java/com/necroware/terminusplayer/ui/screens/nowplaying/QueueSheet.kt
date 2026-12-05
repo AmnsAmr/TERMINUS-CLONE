@@ -71,6 +71,7 @@ import com.necroware.terminusplayer.playback.QueueEntry
 import com.necroware.terminusplayer.playback.QueueState
 import com.necroware.terminusplayer.playback.RemovedQueueItem
 import com.necroware.terminusplayer.playback.moveFor
+import com.necroware.terminusplayer.ui.components.SongArt
 import com.necroware.terminusplayer.ui.navigation.MotionTokens
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
@@ -441,6 +442,11 @@ private fun QueueRow(
             style = MaterialTheme.typography.labelSmall,
             color = if (isCurrent) accent else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.width(36.dp)
+        )
+        SongArt(
+            uriString = entry.artworkUri?.takeIf { it.isNotBlank() } ?: "terminus://${entry.mediaId}",
+            size = 40.dp,
+            modifier = Modifier.padding(end = 10.dp)
         )
         Column(Modifier.weight(1f)) {
             Text(

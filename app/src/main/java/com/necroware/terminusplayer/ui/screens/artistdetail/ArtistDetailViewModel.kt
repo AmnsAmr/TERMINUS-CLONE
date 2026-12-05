@@ -47,17 +47,19 @@ class ArtistDetailViewModel @Inject constructor(
                 )
                 return@launch
             }
-            val songs = repository.getSongsForArtist(artist)
-            val stats = statsRepository.getStatsForArtist(artist)
-            val topSongTitle = stats.topSongId?.let { id -> songs.firstOrNull { it.id == id }?.title }
+            var stats: GroupListenStats? = null
+            repository.observeSongsForArtist(artist).collect { songs ->
+                val currentStats = stats ?: statsRepository.getStatsForArtist(artist).also { stats = it }
+                val topSongTitle = currentStats.topSongId?.let { id -> songs.firstOrNull { it.id == id }?.title }
 
-            _uiState.value = ArtistDetailUiState(
-                isLoading = false,
-                artist = artist,
-                songs = songs,
-                stats = stats,
-                topSongTitle = topSongTitle
-            )
+                _uiState.value = ArtistDetailUiState(
+                    isLoading = false,
+                    artist = artist,
+                    songs = songs,
+                    stats = currentStats,
+                    topSongTitle = topSongTitle
+                )
+            }
         }
     }
 

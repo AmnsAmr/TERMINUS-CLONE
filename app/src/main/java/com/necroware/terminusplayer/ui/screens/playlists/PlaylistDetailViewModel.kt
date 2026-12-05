@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import javax.inject.Inject
 
 /** Route arg is either a [PlaylistKind] name (LIKED/RECENT/MOST_PLAYED) or
@@ -86,74 +88,79 @@ class PlaylistDetailViewModel @Inject constructor(
             repository.observeCustomPlaylists().collect { _playlists.value = it }
         }
         viewModelScope.launch {
+            repository.observeAllSongs().collect { allSongs ->
+                val current = _uiState.value
+                if (current.songs.isEmpty()) return@collect
+                val byId = allSongs.associateBy { it.id }
+                val refreshed = current.songs.map { byId[it.id] ?: it }
+                if (refreshed != current.songs) {
+                    _uiState.value = current.copy(songs = refreshed)
+                }
+            }
+        }
+        viewModelScope.launch {
             val playlistId = customPlaylistId
             val resolvedPlaylistId = remotePlaylistId?.let { "server:$it" } ?: playlistId
             if (resolvedPlaylistId != null) {
-                val cachedSongs = repository.getCachedSongsForPlaylist(resolvedPlaylistId)
+                val canonicalPlaylistId = repository.resolvePlaylistId(resolvedPlaylistId)
+                val cachedSongs = repository.getCachedSongsForPlaylist(canonicalPlaylistId)
                 val initialResolved = repository.resolveLocalMatchesForSongs(cachedSongs)
-                val name = repository.getPlaylistName(resolvedPlaylistId)
+                val name = repository.getPlaylistName(canonicalPlaylistId)
+
                 _uiState.value = PlaylistDetailUiState(
                     isLoading = cachedSongs.isEmpty(),
                     kind = null,
                     title = name,
-                    currentPlaylistId = resolvedPlaylistId,
-                    emptyMessage = "[ this playlist has no tracks ]",
+                    currentPlaylistId = canonicalPlaylistId,
+                    emptyMessage = if (cachedSongs.isEmpty()) "[ this playlist has no tracks ]" else "",
                     songs = initialResolved,
                     offlineAvailability = PlaylistOfflineAvailability.Checking
                 )
 
                 if (initialResolved.isNotEmpty()) {
-                    checkOfflineAvailability(resolvedPlaylistId, initialResolved, initialResolved.size)
+                    checkOfflineAvailability(canonicalPlaylistId, initialResolved, initialResolved.size)
                 }
+
                 viewModelScope.launch {
-                    val serverSongs = try {
-                        repository.getServerPlaylistSongs(resolvedPlaylistId)
+                    var serverRefreshed = false
+                    try {
+                        withTimeout(4000L) {
+                            repository.refreshPlaylistSongsFromServer(canonicalPlaylistId)
+                            serverRefreshed = true
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        serverRefreshed = false
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        null
+                        serverRefreshed = false
                     }
 
                     val current = _uiState.value
-                    if (current.currentPlaylistId == resolvedPlaylistId) {
-                        if (serverSongs != null && serverSongs.isNotEmpty()) {
-                            val merged = mergeServerAndLocalSongs(cachedSongs, serverSongs)
-                            val resolvedMerged = repository.resolveLocalMatchesForSongs(merged)
+                    if (current.currentPlaylistId == canonicalPlaylistId) {
+                        if (serverRefreshed) {
+                            val freshCached = repository.getCachedSongsForPlaylist(canonicalPlaylistId)
+                            val resolvedMerged = repository.resolveLocalMatchesForSongs(freshCached)
                             _uiState.value = current.copy(
                                 isLoading = false,
                                 songs = resolvedMerged,
                                 isOnline = true,
-                                errorMessage = null
+                                errorMessage = null,
+                                emptyMessage = if (resolvedMerged.isEmpty()) "[ this playlist has no tracks ]" else ""
                             )
-                            checkOfflineAvailability(resolvedPlaylistId, resolvedMerged, resolvedMerged.size)
-                        } else if (serverSongs == null) {
-                            val resolvedSongs = repository.resolveLocalMatchesForSongs(cachedSongs)
-                            val localOnly = resolvedSongs.filter { song ->
-                                song.providerId == "local" || !song.downloadedUri.isNullOrBlank()
-                            }
-                            val displaySongs = if (localOnly.isNotEmpty()) localOnly else resolvedSongs
-                            val emptyMsg = if (localOnly.isEmpty() && cachedSongs.isNotEmpty()) {
-                                "[ offline · no local tracks found for this playlist ]"
-                            } else {
-                                "[ this playlist has no tracks ]"
-                            }
+                            checkOfflineAvailability(canonicalPlaylistId, resolvedMerged, resolvedMerged.size)
+                        } else {
+                            // Offline or server unreachable: preserve all cached tracks
                             _uiState.value = current.copy(
                                 isLoading = false,
-                                songs = displaySongs,
+                                songs = initialResolved,
                                 isOnline = false,
                                 errorMessage = null,
-                                emptyMessage = emptyMsg
+                                emptyMessage = if (initialResolved.isEmpty()) "[ offline · no cached tracks for this playlist ]" else ""
                             )
-                            checkOfflineAvailability(resolvedPlaylistId, displaySongs, displaySongs.size)
-                        } else {
-                            val resolvedSongs = repository.resolveLocalMatchesForSongs(cachedSongs)
-                            _uiState.value = current.copy(
-                                isLoading = false,
-                                songs = resolvedSongs,
-                                isOnline = true,
-                                errorMessage = null
-                            )
-                            checkOfflineAvailability(resolvedPlaylistId, resolvedSongs, resolvedSongs.size)
+                            if (initialResolved.isNotEmpty()) {
+                                checkOfflineAvailability(canonicalPlaylistId, initialResolved, initialResolved.size)
+                            }
                         }
                     }
                 }
@@ -361,6 +368,9 @@ class PlaylistDetailViewModel @Inject constructor(
     fun playFrom(song: Song, songs: List<Song> = _uiState.value.songs, clickedIndex: Int? = null) {
         val index = clickedIndex?.takeIf { it in songs.indices }
             ?: songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        if (!_uiState.value.isOnline && !com.necroware.terminusplayer.data.model.isSongPlayableOffline(song)) {
+            _actionMessage.value = "Track unavailable offline. Connect to Wi-Fi or download it."
+        }
         playbackController.playSongsFromSongs(songs, index)
     }
 

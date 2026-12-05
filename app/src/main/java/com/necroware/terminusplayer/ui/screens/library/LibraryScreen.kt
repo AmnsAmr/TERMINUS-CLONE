@@ -2,6 +2,7 @@ package com.necroware.terminusplayer.ui.screens.library
 
 import com.necroware.terminusplayer.ui.components.TerminalActionText
 import com.necroware.terminusplayer.ui.components.highlightedText
+import com.necroware.terminusplayer.data.model.preferredArtworkUri
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -36,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.derivedStateOf
+import com.necroware.terminusplayer.ui.components.rememberSmoothFlingBehavior
 import com.necroware.terminusplayer.data.api.youtube.YouTubeDiscoveryCategory
 import com.necroware.terminusplayer.data.api.youtube.YouTubeDiscoveryFilter
 import com.necroware.terminusplayer.data.api.youtube.YouTubeFilterChip
@@ -90,6 +92,8 @@ import com.necroware.terminusplayer.data.prefs.LibrarySortOrder
 import com.necroware.terminusplayer.data.prefs.SortDirection
 import com.necroware.terminusplayer.data.prefs.SortField
 import com.necroware.terminusplayer.ui.components.SongArt
+import com.necroware.terminusplayer.ui.components.SongSourceIcons
+import com.necroware.terminusplayer.ui.components.SongTransferActionIcon
 import com.necroware.terminusplayer.ui.components.TerminalBorder
 import com.necroware.terminusplayer.ui.components.TerminalHeader
 import com.necroware.terminusplayer.ui.components.TerminalState
@@ -123,6 +127,9 @@ fun LibraryScreen(
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val currentPlayingSongId by viewModel.currentPlayingSongId.collectAsStateWithLifecycle()
+    val transferStatuses by viewModel.transferStatuses.collectAsStateWithLifecycle()
+    val enrichingSongIds by viewModel.enrichingSongIds.collectAsStateWithLifecycle()
+    val pendingEnrichmentCount by viewModel.pendingEnrichmentCount.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
     val isLibraryLoaded by viewModel.isLibraryLoaded.collectAsStateWithLifecycle()
@@ -206,10 +213,12 @@ fun LibraryScreen(
                 )
             }
 
+            val enrichmentActiveCount = maxOf(enrichingSongIds.size, pendingEnrichmentCount)
+            val enrichmentSuffix = if (enrichmentActiveCount > 0) " · ENRICHING ($enrichmentActiveCount)" else ""
             Text(
                 text = when (selectedTab) {
-                    LibraryTab.SONGS -> "${songs.size} TRACKS"
-                    LibraryTab.LOCAL_MUSIC -> "${localSongs.size} DEVICE TRACKS"
+                    LibraryTab.SONGS -> "${songs.size} TRACKS$enrichmentSuffix"
+                    LibraryTab.LOCAL_MUSIC -> "${localSongs.size} DEVICE TRACKS$enrichmentSuffix"
                     LibraryTab.ALBUMS -> "${albums.size} ALBUMS"
                     LibraryTab.ARTISTS -> "${artists.size} ARTISTS"
                     LibraryTab.YOUTUBE -> when {
@@ -303,6 +312,9 @@ fun LibraryScreen(
                         getCachedPreparedSongList = viewModel::cachedPreparedSongList,
                         rememberPreparedSongList = viewModel::rememberPreparedSongList,
                         currentlyPlayingSongId = currentPlayingSongId,
+                        transferStatuses = transferStatuses,
+                        enrichingSongIds = enrichingSongIds,
+                        onRetryTransfer = { viewModel.retryTransfer(it.id) },
                         onListPrepared = { initialSongListPrepared = true },
                         listState = viewModel.songsListState
                     )
@@ -322,6 +334,9 @@ fun LibraryScreen(
                             getCachedPreparedSongList = viewModel::cachedPreparedSongList,
                             rememberPreparedSongList = viewModel::rememberPreparedSongList,
                             currentlyPlayingSongId = currentPlayingSongId,
+                            transferStatuses = transferStatuses,
+                            enrichingSongIds = enrichingSongIds,
+                            onRetryTransfer = { viewModel.retryTransfer(it.id) },
                             listState = viewModel.songsListState
                         )
                     }
@@ -335,7 +350,8 @@ fun LibraryScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                flingBehavior = rememberSmoothFlingBehavior()
                             ) {
                                 items(sortedAlbums, key = { it.title }, contentType = { "album_card" }) { album ->
                                     TerminalBorder(
@@ -357,7 +373,6 @@ fun LibraryScreen(
                                     listState = listState,
                                     itemCount = sortedAlbums.size,
                                     scrollTargets = remember(sortedAlbums) { fastScrollTargets(sortedAlbums.size) },
-                                    initialIndex = listState.firstVisibleItemIndex.coerceIn(0, sortedAlbums.lastIndex),
                                     dragLabel = { "" }
                                 )
                             }
@@ -373,7 +388,8 @@ fun LibraryScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                flingBehavior = rememberSmoothFlingBehavior()
                             ) {
                                 items(sortedArtists, key = { it.name }, contentType = { "artist_card" }) { artist ->
                                     TerminalBorder(
@@ -392,7 +408,6 @@ fun LibraryScreen(
                                     listState = listState,
                                     itemCount = sortedArtists.size,
                                     scrollTargets = remember(sortedArtists) { fastScrollTargets(sortedArtists.size) },
-                                    initialIndex = listState.firstVisibleItemIndex.coerceIn(0, sortedArtists.lastIndex),
                                     dragLabel = { "" }
                                 )
                             }
@@ -630,7 +645,8 @@ fun LibraryScreen(
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    flingBehavior = rememberSmoothFlingBehavior()
                                 ) {
                                     items(youTubeTracks, key = { it.id }, contentType = { "youtube_track" }) { song ->
                                         LibrarySongRow(
@@ -642,7 +658,11 @@ fun LibraryScreen(
                                             onLike = { viewModel.toggleLike(song.id) },
                                             onAddToPlaylist = { playlistSong = song },
                                             onPlayNext = { viewModel.playNext(song) },
-                                            onDownload = { viewModel.downloadSong(song) }
+                                            transferStatus = transferStatuses[song.id],
+                                            onDownload = { viewModel.downloadSong(song) },
+                                            onRetryTransfer = if (transferStatuses[song.id]?.canRetry == true) {
+                                                { viewModel.retryTransfer(song.id) }
+                                            } else null
                                         )
                                     }
 
@@ -912,6 +932,9 @@ private fun SongList(
     getCachedPreparedSongList: (List<Song>, SortField) -> PreparedSongList?,
     rememberPreparedSongList: (PreparedSongList) -> Unit,
     currentlyPlayingSongId: String? = null,
+    transferStatuses: Map<String, SongTransferStatus> = emptyMap(),
+    enrichingSongIds: Set<String> = emptySet(),
+    onRetryTransfer: ((Song) -> Unit)? = null,
     onListPrepared: () -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
@@ -958,13 +981,6 @@ private fun SongList(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onSongLongPress(song)
     }
-    val visibleSongIndex = if (songs.isEmpty() || prepared == null) {
-        0
-    } else {
-        listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
-            (item.key as? String)?.let(prepared.songIndexById::get)
-        }?.coerceIn(0, songs.lastIndex) ?: 0
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (songs.isEmpty()) {
@@ -981,7 +997,8 @@ private fun SongList(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                flingBehavior = rememberSmoothFlingBehavior()
             ) {
                 prepared.sections.forEach { section ->
                     section.label?.let { label ->
@@ -996,18 +1013,22 @@ private fun SongList(
                             )
                         }
                     }
-                    val isScrollInProgress = listState.isScrollInProgress
                     items(section.songs, key = { it.id }, contentType = { "library_song_row" }) { song ->
+                        val status = transferStatuses[song.id]
                         LibrarySongRow(
                             song = song,
                             isSelected = selectedSongs.contains(song),
                             isCurrentlyPlaying = song.id == currentlyPlayingSongId,
-                            isScrollInProgress = isScrollInProgress,
                             onClick = { onSongClick(song, songs) },
                             onLongClick = { onLongPress(song) },
                             onLike = { onLike(song) },
                             onAddToPlaylist = { onAddToPlaylist(song) },
-                            onPlayNext = { onPlayNext(song) }
+                            onPlayNext = { onPlayNext(song) },
+                            transferStatus = status,
+                            isEnriching = song.id in enrichingSongIds,
+                            onRetryTransfer = if (status?.canRetry == true && onRetryTransfer != null) {
+                                { onRetryTransfer(song) }
+                            } else null
                         )
                     }
                 }
@@ -1020,7 +1041,6 @@ private fun SongList(
                 listState = listState,
                 itemCount = songs.size,
                 scrollTargets = prepared.scrollTargets,
-                initialIndex = visibleSongIndex,
                 dragLabel = { index ->
                     songs.getOrNull(index)?.dateAdded?.takeIf { it > 0L }?.let { addedAt ->
                         val timestamp = if (addedAt < 10_000_000_000L) addedAt * 1_000L else addedAt
@@ -1051,7 +1071,6 @@ fun LibrarySongRow(
     song: Song,
     isSelected: Boolean,
     isCurrentlyPlaying: Boolean = false,
-    isScrollInProgress: Boolean = false,
     searchQuery: String = "",
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1059,6 +1078,7 @@ fun LibrarySongRow(
     onAddToPlaylist: () -> Unit,
     onPlayNext: () -> Unit,
     transferStatus: SongTransferStatus? = null,
+    isEnriching: Boolean = false,
     onUpload: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onRetryTransfer: (() -> Unit)? = null,
@@ -1067,14 +1087,6 @@ fun LibrarySongRow(
     val local = song.providerId == "local"
     val isYouTube = song.providerId == "youtube"
     val isJamendo = song.providerId == "jamendo"
-    val sourceStatus = when {
-        !song.downloadedUri.isNullOrBlank() -> "DOWNLOADED"
-        isYouTube -> "YT STREAM"
-        isJamendo -> "CC STREAM"
-        local && !song.navidromeId.isNullOrBlank() -> "AVAILABLE ON SERVER"
-        local -> "LOCAL ONLY"
-        else -> "NOT DOWNLOADED"
-    }
     val accent = when {
         isSelected -> MaterialTheme.colorScheme.inversePrimary
         isCurrentlyPlaying -> MaterialTheme.colorScheme.primary
@@ -1111,7 +1123,7 @@ fun LibrarySongRow(
     val dragState = rememberDraggableState { delta ->
         offsetPx = (offsetPx + delta).coerceIn(-revealWidthPx, revealWidthPx)
     }
-    val canDrag = !isScrollInProgress || offsetPx != 0f
+    val canDrag = true
 
     Box(
         modifier = Modifier
@@ -1206,9 +1218,9 @@ fun LibrarySongRow(
         ) {
             TerminalBorder(modifier = Modifier.fillMaxSize()) {
                 Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                    SongArt(uriString = song.artworkUri?.takeIf { it.isNotBlank() } ?: song.uriString, size = 48.dp)
-                    Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
-                        val subtitleText = "${if (isYouTube) "YOUTUBE" else if (isJamendo) "JAMENDO" else if (local) "LOCAL" else "SERVER"} · $sourceStatus${transferStatus?.let { " · ${it.label}" }.orEmpty()} · ${song.artist} · ${song.duration.toMinutesSeconds()}${if (song.isLiked) "  [L]" else ""}"
+                    SongArt(uriString = song.preferredArtworkUri(), size = 48.dp)
+                    Column(modifier = Modifier.padding(start = 12.dp, end = 8.dp).weight(1f)) {
+                        val subtitleText = "${song.artist} · ${song.duration.toMinutesSeconds()}"
                         if (searchQuery.isNotBlank()) {
                             Text(
                                 text = highlightedText(
@@ -1249,30 +1261,18 @@ fun LibrarySongRow(
                             )
                         }
                     }
-                    when {
-                        onRetryTransfer != null && transferStatus?.canRetry == true -> TerminalActionText(
-                            "[ RETRY ]",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.clickable(onClick = onRetryTransfer).padding(horizontal = 6.dp)
-                        )
-                        onResolveUploadMatch != null && transferStatus?.state in setOf("SUCCESS", "ALREADY_EXISTS") -> TerminalActionText(
-                            "[ MATCH ]",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.clickable(onClick = onResolveUploadMatch).padding(horizontal = 6.dp)
-                        )
-                        !isYouTube && !isJamendo && onUpload != null -> TerminalActionText(
-                            "[ UPLOAD ]",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable(onClick = onUpload).padding(horizontal = 6.dp)
-                        )
-                        !isJamendo && song.downloadedUri.isNullOrBlank() && onDownload != null -> TerminalActionText(
-                            "[ DOWNLOAD ]",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable(onClick = onDownload).padding(horizontal = 6.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SongSourceIcons(song = song, isEnriching = isEnriching)
+                        SongTransferActionIcon(
+                            song = song,
+                            transferStatus = transferStatus,
+                            onUpload = onUpload,
+                            onDownload = onDownload,
+                            onRetryTransfer = onRetryTransfer,
+                            onResolveUploadMatch = onResolveUploadMatch
                         )
                     }
                 }

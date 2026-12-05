@@ -11,6 +11,9 @@ import com.necroware.terminusplayer.data.prefs.shouldDeferOptionalWork
 import com.necroware.terminusplayer.data.prefs.UserPreferences
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.repository.MusicRepository
+import com.necroware.terminusplayer.data.repository.enrichment.MetadataEnrichmentRepository
+import com.necroware.terminusplayer.data.repository.enrichment.TrackEnrichmentUiState
+import com.necroware.terminusplayer.data.repository.enrichment.resolveTrackEnrichmentUiState
 import com.necroware.terminusplayer.playback.AudioSpectrum
 import com.necroware.terminusplayer.playback.NowPlayingState
 import com.necroware.terminusplayer.playback.QueueNeighbour
@@ -26,6 +29,8 @@ import com.necroware.terminusplayer.playback.WaveformMath
 import com.necroware.terminusplayer.data.model.SyncedLyrics
 import com.necroware.terminusplayer.data.model.Song
 import com.necroware.terminusplayer.data.model.Playlist
+import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
+import com.necroware.terminusplayer.data.model.preferredArtworkUri
 import com.necroware.terminusplayer.util.EXTERNAL_AUDIO_MEDIA_ID_PREFIX
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,6 +48,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -55,6 +61,7 @@ import javax.inject.Inject
 class PlaybackViewModel @Inject constructor(
     private val controller: PlaybackController,
     private val repository: MusicRepository,
+    private val enrichmentRepository: MetadataEnrichmentRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val waveformExtractor: WaveformExtractor,
     audioSpectrum: AudioSpectrum,
@@ -157,18 +164,46 @@ class PlaybackViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SwipeNeighbours())
 
     private suspend fun QueueNeighbour.toSwipeTrack(): SwipeTrack {
-        val artUri = artworkUri?.takeIf { it.isNotBlank() }
-            ?: repository.getSong(mediaId)?.uriString?.takeIf { it.isNotBlank() }
+        val artUri = artworkUri?.takeIf(::isDisplayableArtworkUri)
+            ?: repository.getSong(mediaId)?.preferredArtworkUri()?.takeIf(::isDisplayableArtworkUri)
             ?: mediaId.takeIf { it.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX) }?.removePrefix(EXTERNAL_AUDIO_MEDIA_ID_PREFIX)
             ?: if (mediaId.startsWith("terminus://")) mediaId else "terminus://$mediaId"
         return SwipeTrack(id = mediaId, title = title, artist = artist, artUri = artUri)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val currentLyrics: StateFlow<SyncedLyrics?> = nowPlaying
         .map { it.mediaId }
         .distinctUntilChanged()
-        .map { songId -> songId?.let { repository.getLyrics(it) } }
+        .flatMapLatest { songId ->
+            if (songId == null) flowOf(null) else repository.observeLyrics(songId)
+        }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val currentEnrichmentState: StateFlow<TrackEnrichmentUiState> = nowPlaying
+        .map { it.mediaId }
+        .distinctUntilChanged()
+        .flatMapLatest { songId ->
+            if (songId == null || songId.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX)) {
+                flowOf(TrackEnrichmentUiState())
+            } else {
+                combine(
+                    enrichmentRepository.observeEnrichment(songId),
+                    enrichmentRepository.activeSongIds,
+                    currentLyrics
+                ) { entity, activeIds, lyrics ->
+                    resolveTrackEnrichmentUiState(
+                        entity = entity,
+                        isActivelyRunning = songId in activeIds,
+                        hasDisplayableLyrics = lyrics?.lines?.any { it.text.isNotBlank() } == true
+                    )
+                }
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TrackEnrichmentUiState())
 
     // Only actively polls while something is collecting positionMs (i.e.
     // Now Playing is visible) — WhileSubscribed stops the underlying flow
@@ -296,6 +331,31 @@ class PlaybackViewModel @Inject constructor(
         .debounce(QUEUE_REBUILD_DEBOUNCE_MS)
         .mapLatest { controller.queueSource() }
         .mapLatest { source -> withContext(Dispatchers.Default) { source?.toState() ?: QueueState() } }
+        .flatMapLatest { queueState ->
+            val songIds = queueState.entries.map { it.mediaId }
+                .filter { it.isNotBlank() && !it.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX) }
+                .distinct()
+            if (songIds.isEmpty()) {
+                flowOf(queueState)
+            } else {
+                repository.observeSongsByIds(songIds).map { liveSongs ->
+                    if (liveSongs.isEmpty()) {
+                        queueState
+                    } else {
+                        queueState.copy(
+                            entries = queueState.entries.map { entry ->
+                                val live = liveSongs[entry.mediaId] ?: return@map entry
+                                entry.copy(
+                                    title = live.title,
+                                    artist = live.artist,
+                                    artworkUri = live.preferredArtworkUri()
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), QueueState())
 
     private val _lastRemoved = MutableStateFlow<RemovedQueueItem?>(null)

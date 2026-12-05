@@ -33,6 +33,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.necroware.terminusplayer.data.model.GenreMix
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.preferredArtworkUri
 import com.necroware.terminusplayer.ui.components.SongArt
 import com.necroware.terminusplayer.ui.components.DeviceStatusCard
 import com.necroware.terminusplayer.ui.components.SystemInfoCard
@@ -275,7 +276,7 @@ private fun GenreMixCard(mix: GenreMix, onPlay: () -> Unit) {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 mix.songs.take(3).forEach { song ->
-                    SongArt(uriString = song.artworkUri?.takeIf { it.isNotBlank() } ?: song.uriString, size = 48.dp)
+                    SongArt(uriString = song.preferredArtworkUri(), size = 48.dp)
                 }
             }
             TerminalActionText(
@@ -324,7 +325,7 @@ private fun YourMixCard(mix: List<Song>, onPlayMix: () -> Unit) {
                         key = { it.id },
                         contentType = { "your_mix_song" }
                     ) { song ->
-                        SongArt(uriString = song.artworkUri?.takeIf { it.isNotBlank() } ?: song.uriString, size = 72.dp)
+                        SongArt(uriString = song.preferredArtworkUri(), size = 72.dp)
                     }
                 }
             } else {
@@ -347,7 +348,7 @@ private fun RecentlyPlayedChip(song: Song, onClick: () -> Unit) {
     ) {
         TerminalBorder(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SongArt(uriString = song.artworkUri?.takeIf { it.isNotBlank() } ?: song.uriString, size = 112.dp)
+                SongArt(uriString = song.preferredArtworkUri(), size = 112.dp)
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyMedium,
