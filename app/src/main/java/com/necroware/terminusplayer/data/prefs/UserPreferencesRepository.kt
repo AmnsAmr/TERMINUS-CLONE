@@ -66,6 +66,10 @@ private object Keys {
     val WAVEFORM_SEEK_BAR_ENABLED = booleanPreferencesKey("waveform_seek_bar_enabled")
     val LAST_PLAYED_SONG_ID = stringPreferencesKey("last_played_song_id_v2")
     val LAST_PLAYED_POSITION_MS = longPreferencesKey("last_played_position_ms")
+    val LAST_PLAYED_QUEUE_IDS_JSON = stringPreferencesKey("last_played_queue_ids_json")
+    val LAST_PLAYED_QUEUE_INDEX = intPreferencesKey("last_played_queue_index")
+    val LAST_PLAYED_SHUFFLE_ENABLED = booleanPreferencesKey("last_played_shuffle_enabled")
+    val LAST_PLAYED_REPEAT_MODE = intPreferencesKey("last_played_repeat_mode")
     val SERVER_URL = stringPreferencesKey("server_url")
     val USERNAME = stringPreferencesKey("username")
     val PASSWORD = stringPreferencesKey("password")
@@ -78,6 +82,8 @@ private object Keys {
     val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
     val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     val LAST_UPDATE_CHECK_TIMESTAMP = longPreferencesKey("last_update_check_timestamp")
+    val WRITE_ENRICHED_TAGS_TO_FILES = booleanPreferencesKey("write_enriched_tags_to_files")
+    val ACOUSTID_CLIENT_KEY = stringPreferencesKey("acoustid_client_key")
 }
 
 private fun eqBandKey(index: Int) = intPreferencesKey("${Keys.EQ_BAND_PREFIX}$index")
@@ -87,6 +93,16 @@ private val presetsListType = Types.newParameterizedType(List::class.java, Equal
 private val presetsAdapter by lazy { moshiInstance.adapter<List<EqualizerPreset>>(presetsListType) }
 private val assignmentsMapType = Types.newParameterizedType(Map::class.java, String::class.java, String::class.java)
 private val assignmentsAdapter by lazy { moshiInstance.adapter<Map<String, String>>(assignmentsMapType) }
+private val stringListType = Types.newParameterizedType(List::class.java, String::class.java)
+private val stringListAdapter by lazy { moshiInstance.adapter<List<String>>(stringListType) }
+
+internal fun decodeQueueIds(json: String?): List<String> {
+    if (json.isNullOrBlank()) return emptyList()
+    return runCatching { stringListAdapter.fromJson(json) }.getOrNull().orEmpty().filter { it.isNotBlank() }
+}
+
+internal fun encodeQueueIds(ids: List<String>): String =
+    stringListAdapter.toJson(ids)
 
 internal fun decodePresets(json: String?, currentBands: List<Int>): List<EqualizerPreset> {
     val decoded = if (!json.isNullOrBlank()) {
@@ -464,6 +480,33 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setPlaybackSnapshot(
+        queueIds: List<String>,
+        currentIndex: Int,
+        currentSongId: String?,
+        positionMs: Long,
+        shuffleEnabled: Boolean,
+        repeatMode: Int
+    ) {
+        dataStore.edit { prefs ->
+            if (queueIds.isNotEmpty()) {
+                prefs[Keys.LAST_PLAYED_QUEUE_IDS_JSON] = encodeQueueIds(queueIds)
+                prefs[Keys.LAST_PLAYED_QUEUE_INDEX] = currentIndex.coerceIn(0, queueIds.lastIndex)
+            } else {
+                prefs.remove(Keys.LAST_PLAYED_QUEUE_IDS_JSON)
+                prefs.remove(Keys.LAST_PLAYED_QUEUE_INDEX)
+            }
+            if (currentSongId != null) {
+                prefs[Keys.LAST_PLAYED_SONG_ID] = currentSongId
+            } else {
+                prefs.remove(Keys.LAST_PLAYED_SONG_ID)
+            }
+            prefs[Keys.LAST_PLAYED_POSITION_MS] = positionMs.coerceAtLeast(0L)
+            prefs[Keys.LAST_PLAYED_SHUFFLE_ENABLED] = shuffleEnabled
+            prefs[Keys.LAST_PLAYED_REPEAT_MODE] = repeatMode
+        }
+    }
+
     private fun Preferences.toUserPreferences(): UserPreferences {
         val defaults = UserPreferences()
         val themeId = this[Keys.THEME_ID]?.let { runCatching { ThemePresetId.valueOf(it) }.getOrNull() }
@@ -548,6 +591,10 @@ class UserPreferencesRepository @Inject constructor(
             waveformSeekBarEnabled = this[Keys.WAVEFORM_SEEK_BAR_ENABLED] ?: defaults.waveformSeekBarEnabled,
             lastPlayedSongId = this[Keys.LAST_PLAYED_SONG_ID],
             lastPlayedPositionMs = this[Keys.LAST_PLAYED_POSITION_MS] ?: 0L,
+            lastPlayedQueueIds = decodeQueueIds(this[Keys.LAST_PLAYED_QUEUE_IDS_JSON]),
+            lastPlayedQueueIndex = this[Keys.LAST_PLAYED_QUEUE_INDEX] ?: 0,
+            lastPlayedShuffleEnabled = this[Keys.LAST_PLAYED_SHUFFLE_ENABLED] ?: false,
+            lastPlayedRepeatMode = this[Keys.LAST_PLAYED_REPEAT_MODE] ?: 0,
             serverUrl = this[Keys.SERVER_URL] ?: "",
             username = this[Keys.USERNAME] ?: "",
             password = this[Keys.PASSWORD] ?: "",
@@ -556,9 +603,11 @@ class UserPreferencesRepository @Inject constructor(
             maxBitRate = maxBitRate,
             downloadMaxBitRate = downloadMaxBitRate,
             downloadFolderUri = this[Keys.DOWNLOAD_FOLDER_URI],
-            updateManifestUrl = this[Keys.UPDATE_MANIFEST_URL] ?: "",
-            autoCheckUpdates = this[Keys.AUTO_CHECK_UPDATES] ?: false,
-            lastUpdateCheckTimestamp = this[Keys.LAST_UPDATE_CHECK_TIMESTAMP] ?: 0L
+            updateManifestUrl = this[Keys.UPDATE_MANIFEST_URL] ?: PROPOSED_UPDATE_MANIFEST_URL,
+            autoCheckUpdates = this[Keys.AUTO_CHECK_UPDATES] ?: true,
+            lastUpdateCheckTimestamp = this[Keys.LAST_UPDATE_CHECK_TIMESTAMP] ?: 0L,
+            writeEnrichedTagsToFiles = this[Keys.WRITE_ENRICHED_TAGS_TO_FILES] ?: false,
+            acoustIdClientKey = this[Keys.ACOUSTID_CLIENT_KEY] ?: ""
         )
     }
 
@@ -638,6 +687,18 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setLastUpdateCheckTimestamp(timestampMs: Long) {
         dataStore.edit { it[Keys.LAST_UPDATE_CHECK_TIMESTAMP] = timestampMs }
+    }
+
+    suspend fun setWriteEnrichedTagsToFiles(enabled: Boolean) {
+        dataStore.edit { it[Keys.WRITE_ENRICHED_TAGS_TO_FILES] = enabled }
+    }
+
+    suspend fun setAcoustIdClientKey(key: String) {
+        val cleaned = key.trim()
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) prefs.remove(Keys.ACOUSTID_CLIENT_KEY)
+            else prefs[Keys.ACOUSTID_CLIENT_KEY] = cleaned
+        }
     }
 
     companion object {

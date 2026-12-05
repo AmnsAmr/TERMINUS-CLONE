@@ -46,7 +46,11 @@ object DatabaseModule {
                 TerminusDatabase.MIGRATION_21_22,
                 TerminusDatabase.MIGRATION_22_23,
                 TerminusDatabase.MIGRATION_23_24,
-                TerminusDatabase.MIGRATION_24_25
+                TerminusDatabase.MIGRATION_24_25,
+                TerminusDatabase.MIGRATION_25_26,
+                TerminusDatabase.MIGRATION_26_27,
+                TerminusDatabase.MIGRATION_27_28,
+                TerminusDatabase.MIGRATION_28_29
             )
         return builder.build()
     }
@@ -68,4 +72,7 @@ object DatabaseModule {
 
     @Provides
     fun provideUploadQueueDao(db: TerminusDatabase): com.necroware.terminusplayer.data.database.dao.UploadQueueDao = db.uploadQueueDao()
+
+    @Provides
+    fun provideMetadataEnrichmentDao(db: TerminusDatabase): com.necroware.terminusplayer.data.database.dao.MetadataEnrichmentDao = db.metadataEnrichmentDao()
 }

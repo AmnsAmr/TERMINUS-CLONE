@@ -151,17 +151,18 @@ class UploadWorker @AssistedInject constructor(
             updateNotification(notificationManager, operation, "$queuePosition / $total songs\n${item.title}\nStarting transfer…", false)
 
             try {
+                var uploadedFileName: String? = null
                 runTrackedTransfer(item.songId, notificationManager, operation, item.title, queuePosition, total) { reportProgress ->
                     if (isDownload) {
                         val remoteSongId = item.remoteSongId ?: throw IOException("Download is missing its server track ID")
                         downloadRepository.downloadSong(remoteSongId, item.forceDownload, item.maxBitRate, reportProgress)
                     } else {
-                        uploadRepository.upload(Uri.parse(item.uriString), reportProgress)
+                        uploadedFileName = uploadRepository.upload(Uri.parse(item.uriString), reportProgress)
                     }
                 }
-                if (!isDownload && !item.songId.startsWith("upload-file:")) {
+                if (!isDownload) {
                     try {
-                        uploadedTrackReconciler.reconcileUploadedSong(item.songId)
+                        uploadedTrackReconciler.reconcileUploadedSong(item.songId, uploadedFileName)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -184,14 +185,13 @@ class UploadWorker @AssistedInject constructor(
                 uploadQueueDao.clearPartialUri(item.songId)
                 val msg = e.message ?: ""
                 if (!isDownload && e is DuplicateUploadException) {
-                    if (!item.songId.startsWith("upload-file:")) {
-                        try {
-                            uploadedTrackReconciler.reconcileUploadedSong(item.songId)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            // A duplicate filename is not enough to map a recording; retain local identity.
-                        }
+                    try {
+                        val fileName = runCatching { uploadRepository.getFileName(Uri.parse(item.uriString)) }.getOrNull()
+                        uploadedTrackReconciler.reconcileUploadedSong(item.songId, fileName)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A duplicate filename is not enough to map a recording; retain local identity.
                     }
                     uploadQueueDao.updateStateWithError(item.songId, "ALREADY_EXISTS", item.attemptCount, msg)
                     completedCount++

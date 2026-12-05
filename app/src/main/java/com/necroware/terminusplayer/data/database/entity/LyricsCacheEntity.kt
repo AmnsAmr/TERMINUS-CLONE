@@ -10,7 +10,8 @@ data class LyricsCacheEntity(
     @PrimaryKey val cacheKey: String,
     val plainLyrics: String?,
     val syncedLyrics: String?,
-    val fetchedAtEpochMs: Long
+    val fetchedAtEpochMs: Long,
+    val wordSyncCheckedAtEpochMs: Long? = null
 )
 
 /** Associates local-only lyric cache entries with the files that keep them alive. */

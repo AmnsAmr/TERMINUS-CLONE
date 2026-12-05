@@ -4,34 +4,35 @@ import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
-import com.necroware.terminusplayer.data.repository.MusicRepository
-import com.necroware.terminusplayer.data.prefs.OptionalWorkGate
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import kotlinx.coroutines.CancellationException
 
-/** Best-effort lyric warmup runs independently so its errors cannot fail a completed download. */
+/**
+ * Backward-compatible forwarding worker for persisted WorkManager jobs created prior to
+ * the MetadataEnrichmentWorker migration. Prevents ClassNotFoundException during upgrades
+ * and safely migrates any queued KEY_SONG_ID into MetadataEnrichmentWorker without duplicates.
+ *
+ * Removal policy: safe to remove after 2 release cycles once pre-0.3.3 upgrade windows close.
+ */
+@Deprecated(
+    message = "Forwards legacy persisted lyrics warmup jobs to MetadataEnrichmentWorker. Remove after 2 release cycles.",
+    replaceWith = ReplaceWith("MetadataEnrichmentWorker")
+)
 @HiltWorker
 class LyricsCacheWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
-    private val repository: MusicRepository,
-    private val optionalWorkGate: OptionalWorkGate
+    private val metadataEnrichmentScheduler: MetadataEnrichmentScheduler
 ) : CoroutineWorker(context, params) {
+
     override suspend fun doWork(): Result {
-        val songId = inputData.getString(KEY_SONG_ID) ?: return Result.failure(
-            workDataOf(KEY_ERROR to "Missing song identity")
-        )
-        return try {
-            if (optionalWorkGate.shouldDefer()) return Result.retry()
-            repository.warmLyricsCache(songId)
-            Result.success()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Lyrics cache warmup failed")))
+        val songId = inputData.getString(KEY_SONG_ID)
+        if (!songId.isNullOrBlank()) {
+            metadataEnrichmentScheduler.scheduleSong(songId, force = false)
+        } else {
+            metadataEnrichmentScheduler.scheduleLibrarySweep(legacyMigration = true)
         }
+        return Result.success()
     }
 
     companion object {

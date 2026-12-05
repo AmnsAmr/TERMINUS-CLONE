@@ -10,9 +10,15 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.necroware.terminusplayer.data.database.dao.LikedSongDao
+import com.necroware.terminusplayer.data.database.dao.EnrichmentSyncProjection
+import com.necroware.terminusplayer.data.database.dao.MetadataEnrichmentDao
 import com.necroware.terminusplayer.data.database.dao.PlayEventDao
 import com.necroware.terminusplayer.data.database.dao.PlaylistDao
 import com.necroware.terminusplayer.data.database.dao.SongDao
+import com.necroware.terminusplayer.data.database.dao.UploadQueueDao
+import com.necroware.terminusplayer.data.database.entity.MetadataEnrichmentEntity
+import com.necroware.terminusplayer.data.repository.enrichment.MetadataFieldValidator
+import com.necroware.terminusplayer.sync.MetadataEnrichmentScheduler
 import com.necroware.terminusplayer.data.database.TerminusDatabase
 import com.necroware.terminusplayer.data.database.entity.LikedSongEntity
 import com.necroware.terminusplayer.data.database.entity.PlaylistEntity
@@ -32,6 +38,7 @@ import com.necroware.terminusplayer.data.model.ServerConnectionResult
 import com.necroware.terminusplayer.data.model.GenreMix
 import com.necroware.terminusplayer.data.model.collapseExplicitlyLinkedSongs
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
 import com.necroware.terminusplayer.data.model.PlaylistDownloadPlan
 import com.necroware.terminusplayer.data.model.planPlaylistSync
 import com.necroware.terminusplayer.data.model.requiresPlaylistSyncConflict
@@ -49,24 +56,34 @@ import com.necroware.terminusplayer.util.parseM3u
 import com.necroware.terminusplayer.util.DownloadFormatUtils
 import com.necroware.terminusplayer.util.TransferProgress
 import okhttp3.ResponseBody
+import com.necroware.terminusplayer.data.model.LyricsCacheIdentity
+import com.necroware.terminusplayer.data.model.LyricsSyncQuality
 import com.necroware.terminusplayer.data.model.SyncedLyrics
+import com.necroware.terminusplayer.data.model.hasDisplayableLines
 import com.necroware.terminusplayer.data.model.lyricsCacheIdentity
 import com.necroware.terminusplayer.data.model.unambiguousRecordingMatches
 import com.necroware.terminusplayer.data.model.sameRecordingByMetadata
 import com.necroware.terminusplayer.data.model.toSongEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -79,7 +96,6 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.necroware.terminusplayer.sync.LikeSyncWorker
 import com.necroware.terminusplayer.sync.PlaylistSyncWorker
-import com.necroware.terminusplayer.sync.LyricsCacheWorker
 import androidx.work.Constraints
 import androidx.work.NetworkType
 import java.io.IOException
@@ -105,7 +121,11 @@ class MusicRepository @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val preferencesRepository: UserPreferencesRepository,
     private val lrclibLyricsRepository: LrclibLyricsRepository,
-    private val embeddedLyricsReader: EmbeddedLyricsReader
+    private val embeddedLyricsReader: EmbeddedLyricsReader,
+    private val uploadQueueDao: UploadQueueDao,
+    private val audioTagWriter: AudioTagWriter,
+    private val metadataEnrichmentDao: MetadataEnrichmentDao,
+    private val metadataEnrichmentScheduler: MetadataEnrichmentScheduler
 ) : DownloadTransferRepository, UploadedTrackReconciler {
 
     enum class AddSongResult { ADDED, ALREADY_PRESENT, LOCAL_ONLY_UNSUPPORTED, NOT_FOUND }
@@ -170,12 +190,42 @@ class MusicRepository @Inject constructor(
         val remoteSongs = allScanned.filter { it.providerId != "local" }
 
         val matchedRemoteIds = localSongs.mapNotNull { it.navidromeId }.toMutableSet()
+
+        // Link local MediaStore scans that correspond to an exact previously downloaded server track URI.
+        val unlinkedLocalsByUri = localSongs.filter { it.navidromeId.isNullOrBlank() && it.uriString.isNotBlank() }
+            .groupBy { it.uriString }
+        val existingServerByDownloadUri = existingSongs.values
+            .filter { it.providerId == "navidrome" && !it.downloadedUri.isNullOrBlank() && it.providerRemoteId !in matchedRemoteIds }
+            .groupBy { it.downloadedUri.orEmpty() }
+        val downloadUriMatchedServerIds = existingServerByDownloadUri.mapNotNull { (uri, servers) ->
+            val locals = unlinkedLocalsByUri[uri].orEmpty()
+            if (locals.size == 1 && servers.size == 1) {
+                locals.single().remoteId to servers.single().providerRemoteId
+            } else null
+        }.toMap()
+        val remoteByProviderRemoteId = remoteSongs.filter { it.providerId == "navidrome" }
+            .associateBy { it.providerRemoteId }
+
+        val afterDownloadUriLocals = localSongs.map { local ->
+            val linkedServerId = downloadUriMatchedServerIds[local.remoteId]
+            if (linkedServerId != null && linkedServerId !in matchedRemoteIds) {
+                matchedRemoteIds += linkedServerId
+                val remoteMatch = remoteByProviderRemoteId[linkedServerId]
+                val mergedGenres = if (remoteMatch != null) {
+                    (parseGenreTags(local.genre) + parseGenreTags(remoteMatch.genre))
+                        .distinctBy(::normalizeGenreKey)
+                        .joinToString("; ")
+                } else local.genre
+                local.copy(navidromeId = linkedServerId, genre = mergedGenres)
+            } else local
+        }
+
         val newMatches = unambiguousRecordingMatches(
-            localSongs.filter { it.navidromeId.isNullOrBlank() },
+            afterDownloadUriLocals.filter { it.navidromeId.isNullOrBlank() },
             remoteSongs,
             matchedRemoteIds
         )
-        val deduplicatedLocalSongs = localSongs.map { local ->
+        val afterMetadataLocals = afterDownloadUriLocals.map { local ->
             if (!local.navidromeId.isNullOrBlank()) return@map local
             val match = newMatches[local.remoteId]
             if (match != null) {
@@ -188,31 +238,78 @@ class MusicRepository @Inject constructor(
                 local
             }
         }
-        
-        val remainingRemoteSongs = remoteSongs.filterNot { it.providerRemoteId in matchedRemoteIds }
-        
-        val scanned = (deduplicatedLocalSongs + remainingRemoteSongs).map { song ->
-            song.copy(downloadedUri = existingSongs[song.remoteId]?.downloadedUri)
+
+        val uploadMatches = matchPreviouslyUploadedLocalSongs(
+            localSongs = afterMetadataLocals.filter { it.navidromeId.isNullOrBlank() },
+            remoteSongs = remoteSongs,
+            alreadyMatchedRemoteIds = matchedRemoteIds
+        )
+        val deduplicatedLocalSongs = afterMetadataLocals.map { local ->
+            if (!local.navidromeId.isNullOrBlank()) return@map local
+            val match = uploadMatches[local.remoteId]
+            if (match != null) {
+                matchedRemoteIds += match.providerRemoteId
+                val mergedGenres = (parseGenreTags(local.genre) + parseGenreTags(match.genre))
+                    .distinctBy(::normalizeGenreKey)
+                    .joinToString("; ")
+                local.copy(navidromeId = match.providerRemoteId, genre = mergedGenres)
+            } else {
+                local
+            }
         }
         
-        // Diffing mechanism to prevent unnecessary UI recompositions
-        val scannedIds = scanned.map { it.remoteId }.toSet()
+        val remainingRemoteSongs = remoteSongs.filterNot { it.providerRemoteId in matchedRemoteIds }
+        val candidates = deduplicatedLocalSongs + remainingRemoteSongs
+        val enrichmentBySongId = metadataEnrichmentDao.getAllSyncProjections()
+            .associateBy { it.songId }
+
+        val scanned = candidates.map { song ->
+            val existing = existingSongs[song.remoteId]
+            val withDownload = song.copy(downloadedUri = existing?.downloadedUri)
+            preserveEnrichedAndManualMetadata(withDownload, existing, enrichmentBySongId[song.remoteId])
+        }
         
-        val removedLocalSongs = mutableListOf<SongEntity>()
-        database.withTransaction {
-            val currentSongs = songDao.getAllSongs().associateBy { it.remoteId }
-            val currentToUpsert = scanned.filter { currentSongs[it.remoteId] != it }
-            val currentToDelete = currentSongs.values
-                .filter { it.providerId != "jamendo" && it.providerId != "youtube" && it.providerId !in failedProviders && it.remoteId !in scannedIds }
-                .map { it.remoteId }
+        // Diffing mechanism to prevent unnecessary UI recompositions and avoid duplicate full-table reads.
+        val scannedIds = scanned.map { it.remoteId }.toSet()
+        val candidateUpserts = scanned.filter { existingSongs[it.remoteId] != it }
+        val candidateDeletes = existingSongs.values
+            .filter { it.providerId != "jamendo" && it.providerId != "youtube" && it.providerId !in failedProviders && it.remoteId !in scannedIds }
+        val removedLocalSongs = candidateDeletes.filter { it.providerId == "local" }
+        val changedExistingEnrichedIds = mutableListOf<String>()
 
-            removedLocalSongs += currentToDelete.mapNotNull(currentSongs::get).filter { it.providerId == "local" }
+        if (candidateUpserts.isNotEmpty() || candidateDeletes.isNotEmpty()) {
+            database.withTransaction {
+                val currentById = if (candidateUpserts.isNotEmpty()) {
+                    sqliteQueryBatches(candidateUpserts.map { it.remoteId })
+                        .flatMap { songDao.getByIds(it) }
+                        .associateBy { it.remoteId }
+                } else {
+                    emptyMap()
+                }
+                val currentToUpsert = candidateUpserts.filter { currentById[it.remoteId] != it }
 
-            if (currentToUpsert.isNotEmpty()) {
-                currentToUpsert.chunked(900).forEach { songDao.upsertAll(it) }
-            }
-            if (currentToDelete.isNotEmpty()) {
-                currentToDelete.chunked(900).forEach { songDao.deleteByIds(it) }
+                currentToUpsert.forEach { updated ->
+                    val prior = currentById[updated.remoteId]
+                    val enrichment = enrichmentBySongId[updated.remoteId]
+                    if (prior != null && enrichment != null &&
+                        enrichment.lastMetadataSignature != MetadataFieldValidator.sourceSignature(updated)
+                    ) {
+                        changedExistingEnrichedIds += updated.remoteId
+                    }
+                }
+
+                if (currentToUpsert.isNotEmpty()) {
+                    currentToUpsert.chunked(900).forEach { songDao.upsertAll(it) }
+                }
+                if (candidateDeletes.isNotEmpty()) {
+                    candidateDeletes.map { it.remoteId }.chunked(900).forEach { songDao.deleteByIds(it) }
+                }
+                if (changedExistingEnrichedIds.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    sqliteQueryBatches(changedExistingEnrichedIds).forEach { batch ->
+                        metadataEnrichmentDao.markSongsPending(batch, now)
+                    }
+                }
             }
         }
 
@@ -223,6 +320,8 @@ class MusicRepository @Inject constructor(
                 lrclibLyricsRepository.cleanupConfirmedLocalFile(removed.uriString)
             }
         }
+        metadataEnrichmentDao.pruneOrphaned()
+        metadataEnrichmentScheduler.scheduleLibrarySweep()
 
         if ("navidrome" in scans) {
             try {
@@ -232,6 +331,13 @@ class MusicRepository @Inject constructor(
                 throw e
             } catch (_: Exception) {
                 // A favorites request failure must not invalidate a successful library scan.
+            }
+            try {
+                refreshRemotePlaylists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Playlist refresh failure must not invalidate library scan.
             }
         }
 
@@ -262,12 +368,15 @@ class MusicRepository @Inject constructor(
             songs.groupBy { it.album.trim().lowercase() }
                 .map { (_, songsInAlbum) ->
                     val representative = songsInAlbum.first()
+                    val representativeArt = songsInAlbum.firstNotNullOfOrNull {
+                        it.artworkUri?.takeIf(::isDisplayableArtworkUri)
+                    } ?: representative.uriString
                     Album(
                         id = representative.albumId,
                         title = representative.album,
                         artist = representative.artist,
                         songCount = songsInAlbum.size,
-                        representativeUriString = representative.uriString
+                        representativeUriString = representativeArt
                     )
                 }
                 .sortedBy { it.title.lowercase() }
@@ -687,19 +796,217 @@ class MusicRepository @Inject constructor(
         return song.toSong(isLiked = isLiked)
     }
 
-    /** Re-scans after a completed upload and links only a unique metadata match. */
-    override suspend fun reconcileUploadedSong(songId: String): Boolean {
-        val before = songDao.getById(songId) ?: return false
-        if (before.providerId != "local") return false
-        val result = syncLibrary()
-        if ("navidrome" !in result.successfulProviders) return false
-        val linked = !songDao.getById(songId)?.navidromeId.isNullOrBlank()
-        if (linked) {
-            playlistDao.markContainingServerPlaylistsPending(songId)
-            enqueuePlaylistSync()
-        }
-        return linked
+    suspend fun getSongsByIds(songIds: List<String>): Map<String, Song> {
+        if (songIds.isEmpty()) return emptyMap()
+        val distinctIds = songIds.distinct()
+        val entities = sqliteQueryBatches(distinctIds).flatMap { batch -> songDao.getByIds(batch) }
+        if (entities.isEmpty()) return emptyMap()
+        val likedSet = likedSongDao.observeLikedIds().first().toHashSet()
+        return entities.associate { it.remoteId to it.toSong(isLiked = it.remoteId in likedSet) }
     }
+
+    /** Re-scans after a completed upload and links only a unique metadata or uploaded-filename match. */
+    override suspend fun reconcileUploadedSong(songId: String): Boolean =
+        reconcileUploadedSong(songId, uploadedFileName = null)
+
+    override suspend fun reconcileUploadedSong(songId: String, uploadedFileName: String?): Boolean {
+        val localSong = resolveLocalSongForUpload(songId, uploadedFileName) ?: return false
+        val localSongId = localSong.remoteId
+        if (!localSong.navidromeId.isNullOrBlank()) return true
+
+        val candidateNames = listOfNotNull(
+            uploadedFileName?.trim()?.takeIf { it.isNotBlank() },
+            localSong.folderPath.substringAfterLast('/').substringAfterLast('\\').takeIf { it.isNotBlank() },
+            queryDisplayName(localSong.uriString)
+        ).map { it.lowercase(java.util.Locale.ROOT) }.distinct()
+
+        triggerServerScanBestEffort()
+
+        val retryDelaysMs = longArrayOf(0L, 2_000L, 4_000L)
+        for (waitMs in retryDelaysMs) {
+            if (waitMs > 0L) delay(waitMs)
+            val result = syncLibrary()
+            if ("navidrome" !in result.successfulProviders) continue
+
+            val refreshedLocal = songDao.getById(localSongId) ?: return false
+            if (!refreshedLocal.navidromeId.isNullOrBlank()) {
+                promoteMatchedLocalLikes()
+                playlistDao.markContainingServerPlaylistsPending(localSongId)
+                enqueuePlaylistSync()
+                return true
+            }
+
+            if (candidateNames.isNotEmpty()) {
+                val linked = tryLinkByUploadedFileName(refreshedLocal, candidateNames)
+                if (linked) {
+                    promoteMatchedLocalLikes()
+                    playlistDao.markContainingServerPlaylistsPending(localSongId)
+                    enqueuePlaylistSync()
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private suspend fun resolveLocalSongForUpload(songId: String, uploadedFileName: String?): SongEntity? {
+        if (!songId.startsWith("upload-file:")) {
+            return songDao.getById(songId)?.takeIf { it.providerId == "local" }
+        }
+        val uriString = uploadQueueDao.getAll().firstOrNull { it.songId == songId }?.uriString
+            ?: songId.removePrefix("upload-file:")
+        songDao.getByUri(uriString)?.takeIf { it.providerId == "local" }?.let { return it }
+        val fileName = (uploadedFileName ?: queryDisplayName(uriString))?.trim()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val matches = songDao.getAllSongs().filter {
+            it.providerId == "local" && it.navidromeId.isNullOrBlank() &&
+                fileNameForSong(it).equals(fileName, ignoreCase = true)
+        }
+        return matches.singleOrNull()
+    }
+
+    private suspend fun triggerServerScanBestEffort() {
+        try {
+            val config = preferencesRepository.awaitServerConnectionConfig()
+            if (config.serverUrl.isBlank() || config.username.isBlank() || config.password.isBlank()) return
+            val salt = newSubsonicSalt()
+            val token = buildSubsonicToken(config.password, salt)
+            subsonicApi.startScan(user = config.username, token = token, salt = salt)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional trigger: servers without scan permissions still reconcile on scheduled/auto scans.
+        }
+    }
+
+    private suspend fun tryLinkByUploadedFileName(local: SongEntity, candidateNamesLower: List<String>): Boolean {
+        val allSongs = songDao.getAllSongs()
+        val alreadyLinkedRemoteIds = allSongs.asSequence()
+            .filter { it.providerId == "local" }
+            .mapNotNull { it.navidromeId }
+            .toHashSet()
+        val matches = allSongs.filter { remote ->
+            remote.providerId == "navidrome" &&
+                remote.providerRemoteId !in alreadyLinkedRemoteIds &&
+                remote.folderPath.substringAfterLast('/').substringAfterLast('\\')
+                    .lowercase(java.util.Locale.ROOT) in candidateNamesLower &&
+                compatibleUploadDuration(local.duration, remote.duration)
+        }
+        val match = matches.singleOrNull() ?: return false
+        return songDao.linkLocalSongToNavidrome(local.remoteId, match.providerRemoteId) == 1
+    }
+
+    private suspend fun matchPreviouslyUploadedLocalSongs(
+        localSongs: List<SongEntity>,
+        remoteSongs: List<SongEntity>,
+        alreadyMatchedRemoteIds: Set<String>
+    ): Map<String, SongEntity> {
+        if (localSongs.isEmpty() || remoteSongs.isEmpty()) return emptyMap()
+        val uploadedRows = try {
+            uploadQueueDao.getAll().filter {
+                it.transferType == UploadQueueManager.TRANSFER_UPLOAD &&
+                    it.state in setOf("SUCCESS", "ALREADY_EXISTS")
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (uploadedRows.isEmpty()) return emptyMap()
+
+        val uploadedSongIds = uploadedRows.map { it.songId }.toHashSet()
+        val uploadedUris = uploadedRows.map { it.uriString }.toHashSet()
+        val uploadedLocals = localSongs.filter {
+            it.remoteId in uploadedSongIds || it.uriString in uploadedUris
+        }
+        if (uploadedLocals.isEmpty()) return emptyMap()
+
+        val unlinkedNavidrome = remoteSongs.filter {
+            it.providerId == "navidrome" && it.providerRemoteId !in alreadyMatchedRemoteIds
+        }
+        if (unlinkedNavidrome.isEmpty()) return emptyMap()
+
+        val remotesByFileName = unlinkedNavidrome
+            .mapNotNull { remote ->
+                val name = remote.folderPath.substringAfterLast('/').substringAfterLast('\\')
+                    .trim().lowercase(java.util.Locale.ROOT)
+                if (name.isBlank()) null else name to remote
+            }
+            .groupBy({ it.first }, { it.second })
+
+        val candidatesByLocal = uploadedLocals.associate { local ->
+            val localNames = listOfNotNull(
+                fileNameForSong(local),
+                queryDisplayName(local.uriString)
+            ).map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotBlank() }.distinct()
+
+            val fileMatches = localNames.flatMap { remotesByFileName[it].orEmpty() }
+                .distinctBy { it.providerRemoteId }
+                .filter { compatibleUploadDuration(local.duration, it.duration) }
+
+            val matches = if (fileMatches.isNotEmpty()) {
+                fileMatches
+            } else {
+                unlinkedNavidrome.filter { remote -> relaxedUploadedMetadataMatches(local, remote) }
+            }
+            local.remoteId to matches
+        }
+
+        val localCountByRemote = candidatesByLocal.values.flatten().groupingBy { it.providerRemoteId }.eachCount()
+        return candidatesByLocal.mapNotNull { (localId, candidates) ->
+            candidates.singleOrNull()?.takeIf { localCountByRemote[it.providerRemoteId] == 1 }?.let { localId to it }
+        }.toMap()
+    }
+
+    private fun fileNameForSong(song: SongEntity): String =
+        song.folderPath.substringAfterLast('/').substringAfterLast('\\')
+
+    private fun queryDisplayName(uriString: String): String? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        if (uri.scheme == "file") return uri.path?.substringAfterLast('/')
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun compatibleUploadDuration(localMs: Long, remoteMs: Long): Boolean {
+        if (localMs <= 0L || remoteMs <= 0L) return true
+        val toleranceMs = maxOf(3_000L, (maxOf(localMs, remoteMs) * 0.02).toLong())
+        return kotlin.math.abs(localMs - remoteMs) <= toleranceMs
+    }
+
+    private fun relaxedUploadedMetadataMatches(local: SongEntity, remote: SongEntity): Boolean {
+        if (!compatibleUploadDuration(local.duration, remote.duration)) return false
+        val localTitle = normalizeLooseTag(local.title)
+        val remoteTitle = normalizeLooseTag(remote.title)
+        if (localTitle.isBlank() || localTitle != remoteTitle) return false
+
+        val localArtist = normalizeLooseTag(local.artist)
+        val remoteArtist = normalizeLooseTag(remote.artist)
+        val artistCompatible = localArtist == remoteArtist ||
+            AudioTagWriter.isPlaceholderMetadata(local.artist) ||
+            AudioTagWriter.isPlaceholderMetadata(remote.artist)
+        if (!artistCompatible) return false
+
+        val localAlbum = normalizeLooseTag(local.album)
+        val remoteAlbum = normalizeLooseTag(remote.album)
+        return localAlbum == remoteAlbum ||
+            AudioTagWriter.isPlaceholderMetadata(local.album) ||
+            AudioTagWriter.isPlaceholderMetadata(remote.album) ||
+            localAlbum.isBlank() ||
+            remoteAlbum.isBlank()
+    }
+
+    private fun normalizeLooseTag(value: String): String = value.lowercase(java.util.Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .trim()
+        .replace(Regex("\\s+"), " ")
 
     suspend fun getUploadMatchCandidates(localSongId: String): List<Song> = withContext(Dispatchers.Default) {
         val local = songDao.getById(localSongId)?.takeIf {
@@ -763,7 +1070,7 @@ class MusicRepository @Inject constructor(
             if (!force) {
                 val currentUri = song.downloadedUri?.let(Uri::parse)
                 if (currentUri != null && isReadableDownload(currentUri)) {
-                    scheduleLyricsWarmup(songId)
+                    metadataEnrichmentScheduler.scheduleSong(songId)
                     return@withContext currentUri.toString()
                 }
                 if (song.downloadedUri != null) songDao.setDownloadedUri(songId, null)
@@ -782,7 +1089,7 @@ class MusicRepository @Inject constructor(
                     val existing = findExistingDownload(candName, prefs.downloadFolderUri)
                     if (existing != null) {
                         songDao.setDownloadedUri(songId, existing.toString())
-                        scheduleLyricsWarmup(songId)
+                        metadataEnrichmentScheduler.scheduleSong(songId)
                         return@withContext existing.toString()
                     }
                 }
@@ -842,46 +1149,15 @@ class MusicRepository @Inject constructor(
                 )
 
                 val destination = createDownloadDestination(finalName, actualMime, prefs.downloadFolderUri)
-                try {
-                    val totalBytes = body.contentLength().takeIf { it >= 0L }
-                    onProgress?.invoke(TransferProgress(0L, totalBytes, destination.uri.toString()))
-                    body.use { downloaded ->
-                        downloaded.byteStream().use { input ->
-                            context.contentResolver.openOutputStream(destination.uri, "w")?.use { output ->
-                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                                var bytesTransferred = 0L
-                                var lastReportedBytes = 0L
-                                var lastReportedAt = System.currentTimeMillis()
-                                while (true) {
-                                    val count = input.read(buffer)
-                                    if (count < 0) break
-                                    output.write(buffer, 0, count)
-                                    bytesTransferred += count
-                                    val now = System.currentTimeMillis()
-                                    if (bytesTransferred - lastReportedBytes >= 256L * 1024L || now - lastReportedAt >= 500L) {
-                                        onProgress?.invoke(TransferProgress(bytesTransferred, totalBytes))
-                                        lastReportedBytes = bytesTransferred
-                                        lastReportedAt = now
-                                    }
-                                }
-                                onProgress?.invoke(TransferProgress(bytesTransferred, totalBytes))
-                            } ?: throw IOException("Cannot open the selected download folder")
-                        }
-                    }
-                    destination.publish()
-                    songDao.setDownloadedUri(songId, destination.uri.toString())
-                    if (previousDownloadedUri != null && previousDownloadedUri != destination.uri.toString()) {
-                        cleanupInterruptedDownload(previousDownloadedUri)
-                    }
-                    scheduleLyricsWarmup(songId)
-                    return@withContext destination.uri.toString()
-                } catch (e: CancellationException) {
-                    destination.delete()
-                    throw e
-                } catch (e: Exception) {
-                    destination.delete()
-                    throw e
-                }
+                return@withContext persistDownloadedStream(
+                    body = body,
+                    destination = destination,
+                    song = song,
+                    songId = songId,
+                    actualExt = actualExt,
+                    previousDownloadedUri = previousDownloadedUri,
+                    onProgress = onProgress
+                )
             }
 
             val serverTrackId = when {
@@ -967,51 +1243,104 @@ class MusicRepository @Inject constructor(
             )
 
             val destination = createDownloadDestination(finalName, actualMime, prefs.downloadFolderUri)
-            try {
-                val totalBytes = body.contentLength().takeIf { it >= 0L }
-                onProgress?.invoke(TransferProgress(0L, totalBytes, destination.uri.toString()))
-                body.use { downloaded ->
-                    downloaded.byteStream().use { input ->
-                        context.contentResolver.openOutputStream(destination.uri, "w")?.use { output ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                            var bytesTransferred = 0L
-                            var lastReportedBytes = 0L
-                            var lastReportedAt = System.currentTimeMillis()
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                output.write(buffer, 0, count)
-                                bytesTransferred += count
-                                val now = System.currentTimeMillis()
-                                if (bytesTransferred - lastReportedBytes >= 256L * 1024L || now - lastReportedAt >= 500L) {
-                                    onProgress?.invoke(TransferProgress(bytesTransferred, totalBytes))
-                                    lastReportedBytes = bytesTransferred
-                                    lastReportedAt = now
-                                }
-                            }
-                            onProgress?.invoke(TransferProgress(bytesTransferred, totalBytes))
-                        } ?: throw IOException("Cannot open the selected download folder")
-                    }
-                }
-                destination.publish()
-                songDao.setDownloadedUri(songId, destination.uri.toString())
-                if (previousDownloadedUri != null && previousDownloadedUri != destination.uri.toString()) {
-                    cleanupInterruptedDownload(previousDownloadedUri)
-                }
-                scheduleLyricsWarmup(songId)
-                return@withContext destination.uri.toString()
-            } catch (e: CancellationException) {
-                destination.delete()
-                throw e
-            } catch (e: Exception) {
-                destination.delete()
-                throw e
-            }
+            return@withContext persistDownloadedStream(
+                body = body,
+                destination = destination,
+                song = song,
+                songId = songId,
+                actualExt = actualExt,
+                previousDownloadedUri = previousDownloadedUri,
+                onProgress = onProgress
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             throw e
         }
+    }
+
+    private suspend fun persistDownloadedStream(
+        body: ResponseBody,
+        destination: DownloadDestination,
+        song: SongEntity,
+        songId: String,
+        actualExt: String,
+        previousDownloadedUri: String?,
+        onProgress: ((TransferProgress) -> Unit)?
+    ): String {
+        var tempFile: java.io.File? = null
+        try {
+            if (audioTagWriter.supportsExtension(actualExt)) {
+                tempFile = java.io.File.createTempFile("terminus_dl_", ".$actualExt", context.cacheDir)
+            }
+            val totalBytes = body.contentLength().takeIf { it >= 0L }
+            onProgress?.invoke(TransferProgress(0L, totalBytes, destination.uri.toString()))
+
+            if (tempFile != null) {
+                body.use { downloaded ->
+                    downloaded.byteStream().use { input ->
+                        tempFile.outputStream().use { output ->
+                            copyWithProgress(input, output, totalBytes, onProgress)
+                        }
+                    }
+                }
+                audioTagWriter.writeMissingTags(tempFile, song)
+                tempFile.inputStream().use { input ->
+                    context.contentResolver.openOutputStream(destination.uri, "w")?.use { output ->
+                        input.copyTo(output)
+                    } ?: throw IOException("Cannot open the selected download folder")
+                }
+            } else {
+                body.use { downloaded ->
+                    downloaded.byteStream().use { input ->
+                        context.contentResolver.openOutputStream(destination.uri, "w")?.use { output ->
+                            copyWithProgress(input, output, totalBytes, onProgress)
+                        } ?: throw IOException("Cannot open the selected download folder")
+                    }
+                }
+            }
+
+            destination.publish()
+            songDao.setDownloadedUri(songId, destination.uri.toString())
+            if (previousDownloadedUri != null && previousDownloadedUri != destination.uri.toString()) {
+                cleanupInterruptedDownload(previousDownloadedUri)
+            }
+            metadataEnrichmentScheduler.scheduleSong(songId)
+            return destination.uri.toString()
+        } catch (e: CancellationException) {
+            destination.delete()
+            throw e
+        } catch (e: Exception) {
+            destination.delete()
+            throw e
+        } finally {
+            tempFile?.delete()
+        }
+    }
+
+    private fun copyWithProgress(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        totalBytes: Long?,
+        onProgress: ((TransferProgress) -> Unit)?
+    ) {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var bytesTransferred = 0L
+        var lastReportedBytes = 0L
+        var lastReportedAt = System.currentTimeMillis()
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            output.write(buffer, 0, count)
+            bytesTransferred += count
+            val now = System.currentTimeMillis()
+            if (bytesTransferred - lastReportedBytes >= 256L * 1024L || now - lastReportedAt >= 500L) {
+                onProgress?.invoke(TransferProgress(bytesTransferred, totalBytes))
+                lastReportedBytes = bytesTransferred
+                lastReportedAt = now
+            }
+        }
+        onProgress?.invoke(TransferProgress(bytesTransferred, totalBytes))
     }
 
     override suspend fun cleanupInterruptedDownload(partialUri: String) = withContext(Dispatchers.IO) {
@@ -1182,26 +1511,58 @@ class MusicRepository @Inject constructor(
             val prefs = preferencesRepository.preferences.first()
             val fileUri = song.downloadedUri ?: song.uriString.takeIf { song.providerId == "local" }
 
-            if (fileUri != null) {
-                val fileLyrics = embeddedLyricsReader.read(fileUri, prefs.downloadFolderUri, reportCacheErrors)
-                if (fileLyrics != null) {
-                    try {
-                        return lrclibLyricsRepository.save(identity, fileLyrics)
-                    } catch (e: Exception) {
-                        if (reportCacheErrors) throw e
-                        return fileLyrics
+            var bestLyrics: SyncedLyrics? = null
+            var bestPlainFallback: String? = null
+
+            fun consider(candidate: SyncedLyrics?, plainFallback: String? = null) {
+                if (!candidate.hasDisplayableLines()) return
+                val candidateLyrics = candidate!!
+                val currentBest = bestLyrics
+                if (currentBest == null || candidateLyrics.syncQuality.rank > currentBest.syncQuality.rank) {
+                    bestLyrics = candidateLyrics
+                    if (!plainFallback.isNullOrBlank()) {
+                        bestPlainFallback = plainFallback
                     }
                 }
             }
 
-            lrclibLyricsRepository.cachedForSong(song, identity)?.let { return it }
-
-            if (lrclibLyricsRepository.isOnline()) {
-                val providerId = when {
-                    !song.navidromeId.isNullOrBlank() -> "navidrome"
-                    else -> song.providerId
+            if (fileUri != null) {
+                val fileLyrics = embeddedLyricsReader.read(fileUri, prefs.downloadFolderUri, reportCacheErrors)
+                if (fileLyrics.hasDisplayableLines()) {
+                    val savedLocal = saveLyricsSafely(
+                        identity = identity,
+                        lyrics = fileLyrics!!,
+                        plainFallback = null,
+                        checkedAtEpochMs = null,
+                        reportCacheErrors = reportCacheErrors
+                    )
+                    consider(savedLocal)
                 }
-                val providerRemoteId = song.navidromeId?.takeIf(String::isNotBlank) ?: song.providerRemoteId
+            }
+
+            if (bestLyrics == null) {
+                consider(lrclibLyricsRepository.cachedForSong(song, identity))
+            }
+
+            if (bestLyrics?.syncQuality == LyricsSyncQuality.WORD_SYNCED) {
+                return bestLyrics
+            }
+
+            if (!lrclibLyricsRepository.isOnline()) {
+                return bestLyrics
+            }
+
+            if (bestLyrics != null && !lrclibLyricsRepository.needsWordSyncProbe(identity)) {
+                return bestLyrics
+            }
+
+            if (bestLyrics == null && lrclibLyricsRepository.hasFreshNegativeMiss(identity)) {
+                return null
+            }
+
+            val providerId = if (!song.navidromeId.isNullOrBlank()) "navidrome" else song.providerId
+            val providerRemoteId = song.navidromeId?.takeIf(String::isNotBlank) ?: song.providerRemoteId
+            if (providerId != "local" && (bestLyrics == null || providerId == "navidrome")) {
                 val providerLyrics = try {
                     providers[providerId]?.getLyrics(providerRemoteId)
                 } catch (e: CancellationException) {
@@ -1209,17 +1570,53 @@ class MusicRepository @Inject constructor(
                 } catch (_: Exception) {
                     null
                 }
-                providerLyrics?.takeIf { it.lines.any { line -> line.text.isNotBlank() } }?.let {
-                    try {
-                        return lrclibLyricsRepository.save(identity, it)
-                    } catch (e: Exception) {
-                        if (reportCacheErrors) throw e
-                        return it
-                    }
+                consider(providerLyrics)
+                if (bestLyrics?.syncQuality == LyricsSyncQuality.WORD_SYNCED) {
+                    return saveLyricsSafely(
+                        identity = identity,
+                        lyrics = bestLyrics!!,
+                        plainFallback = bestPlainFallback,
+                        checkedAtEpochMs = System.currentTimeMillis(),
+                        reportCacheErrors = reportCacheErrors
+                    )
                 }
             }
 
-            lrclibLyricsRepository.fetchFromLrclib(song, identity)
+            val wordResult = lrclibLyricsRepository.fetchWordSyncedLyrics(song)
+            consider(wordResult?.lyrics, wordResult?.plainFallback)
+            if (bestLyrics?.syncQuality == LyricsSyncQuality.WORD_SYNCED) {
+                return saveLyricsSafely(
+                    identity = identity,
+                    lyrics = bestLyrics!!,
+                    plainFallback = bestPlainFallback,
+                    checkedAtEpochMs = System.currentTimeMillis(),
+                    reportCacheErrors = reportCacheErrors
+                )
+            }
+
+            if (bestLyrics == null || bestLyrics!!.syncQuality.rank < LyricsSyncQuality.WORD_SYNCED.rank) {
+                val lrclibResult = lrclibLyricsRepository.lookupLrclib(song)
+                consider(lrclibResult?.lyrics, lrclibResult?.plainFallback)
+            }
+
+            val checkedAt = System.currentTimeMillis()
+            val resolved = bestLyrics
+            if (resolved != null && resolved.hasDisplayableLines()) {
+                saveLyricsSafely(
+                    identity = identity,
+                    lyrics = resolved,
+                    plainFallback = bestPlainFallback,
+                    checkedAtEpochMs = checkedAt,
+                    reportCacheErrors = reportCacheErrors
+                )
+            } else {
+                try {
+                    lrclibLyricsRepository.recordLookupMiss(identity, checkedAt)
+                } catch (e: Exception) {
+                    if (reportCacheErrors) throw e
+                }
+                null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1227,23 +1624,90 @@ class MusicRepository @Inject constructor(
         }
     }
 
-    suspend fun warmLyricsCache(songId: String) {
-        resolveLyrics(songId, reportCacheErrors = true)
+    private suspend fun saveLyricsSafely(
+        identity: LyricsCacheIdentity,
+        lyrics: SyncedLyrics,
+        plainFallback: String?,
+        checkedAtEpochMs: Long?,
+        reportCacheErrors: Boolean
+    ): SyncedLyrics {
+        return try {
+            lrclibLyricsRepository.save(identity, lyrics, plainFallback, checkedAtEpochMs)
+        } catch (e: Exception) {
+            if (reportCacheErrors) throw e
+            lyrics
+        }
     }
 
-    private fun scheduleLyricsWarmup(songId: String) {
-        try {
-            val request = OneTimeWorkRequestBuilder<LyricsCacheWorker>()
-                .setInputData(workDataOf(LyricsCacheWorker.KEY_SONG_ID to songId))
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "lyrics-cache-$songId",
-                ExistingWorkPolicy.KEEP,
-                request
-            )
-        } catch (e: Exception) {
-            android.util.Log.w("MusicRepository", "Could not schedule lyrics cache warmup for $songId", e)
+    suspend fun resolveLyricsForEnrichment(songId: String): SyncedLyrics? =
+        resolveLyrics(songId, reportCacheErrors = true)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeLyrics(songId: String): Flow<SyncedLyrics?> =
+        songDao.observeById(songId)
+            .map { it?.let(::lyricsCacheIdentity) }
+            .distinctUntilChanged()
+            .flatMapLatest { identity ->
+                if (identity == null) {
+                    flowOf(null)
+                } else {
+                    channelFlow {
+                        var emittedNonNull = false
+                        val fetchJob = launch(Dispatchers.IO) {
+                            val resolved = getLyrics(songId)
+                            if (resolved != null && !emittedNonNull) {
+                                send(resolved)
+                            }
+                        }
+                        lrclibLyricsRepository.observeCached(identity.cacheKey).collect { cached ->
+                            if (cached != null) emittedNonNull = true
+                            send(cached)
+                        }
+                        fetchJob.join()
+                    }.distinctUntilChanged()
+                }
+            }
+
+    private fun preserveEnrichedAndManualMetadata(
+        scanned: SongEntity,
+        existing: SongEntity?,
+        enrichment: EnrichmentSyncProjection?
+    ): SongEntity {
+        if (enrichment == null) return scanned
+        val protected = enrichment.manuallyEditedFieldSet()
+
+        val title = when {
+            MetadataEnrichmentEntity.FIELD_TITLE in protected && existing != null -> existing.title
+            MetadataFieldValidator.isMissingOrInvalidTitle(scanned.title) && !enrichment.enrichedTitle.isNullOrBlank() -> enrichment.enrichedTitle
+            else -> scanned.title
         }
+        val artist = when {
+            MetadataEnrichmentEntity.FIELD_ARTIST in protected && existing != null -> existing.artist
+            MetadataFieldValidator.isMissingOrInvalidArtist(scanned.artist) && !enrichment.enrichedArtist.isNullOrBlank() -> enrichment.enrichedArtist
+            else -> scanned.artist
+        }
+        val album = when {
+            MetadataEnrichmentEntity.FIELD_ALBUM in protected && existing != null -> existing.album
+            MetadataFieldValidator.isMissingOrInvalidAlbum(scanned.album) && !enrichment.enrichedAlbum.isNullOrBlank() -> enrichment.enrichedAlbum
+            else -> scanned.album
+        }
+        val year = when {
+            MetadataEnrichmentEntity.FIELD_YEAR in protected && existing != null -> existing.year
+            MetadataFieldValidator.isMissingOrInvalidYear(scanned.year) && enrichment.enrichedYear != null && enrichment.enrichedYear > 0 -> enrichment.enrichedYear
+            else -> scanned.year
+        }
+        val artworkUri = when {
+            MetadataEnrichmentEntity.FIELD_ARTWORK in protected && existing != null -> existing.artworkUri
+            scanned.artworkUri.isNullOrBlank() && !enrichment.enrichedArtworkUrl.isNullOrBlank() -> enrichment.enrichedArtworkUrl
+            else -> scanned.artworkUri
+        }
+        return scanned.copy(
+            title = title,
+            artist = artist,
+            album = album,
+            year = year,
+            artworkUri = artworkUri
+        )
     }
 
     suspend fun scrobble(songId: String) {
@@ -1265,6 +1729,38 @@ class MusicRepository @Inject constructor(
         val likedIds = likedSongDao.observeLikedIds().first().toHashSet()
         songDao.observeSongsByAlbumTitle(albumTitle).first().map { it.toSong(isLiked = it.remoteId in likedIds) }
     }
+
+    fun observeSongsForAlbum(albumTitle: String): Flow<List<Song>> =
+        combine(songDao.observeSongsByAlbumTitle(albumTitle), likedSongDao.observeLikedIds()) { songs, likedIds ->
+            val likedSet = likedIds.toHashSet()
+            collapseExplicitlyLinkedSongs(songs).map { it.toSong(isLiked = it.remoteId in likedSet) }
+        }.flowOn(Dispatchers.Default)
+
+    fun observeSong(songId: String): Flow<Song?> =
+        combine(songDao.observeById(songId), likedSongDao.observeLikedIds()) { song, likedIds ->
+            song?.toSong(isLiked = song.remoteId in likedIds.toHashSet())
+        }.flowOn(Dispatchers.Default)
+
+    fun observeSongsByIds(songIds: List<String>): Flow<Map<String, Song>> {
+        val distinctIds = songIds.filter { it.isNotBlank() }.distinct()
+        if (distinctIds.isEmpty()) return flowOf(emptyMap())
+        val baseFlow: Flow<List<SongEntity>> = if (distinctIds.size <= 900) {
+            songDao.observeByIds(distinctIds)
+        } else {
+            val wanted = distinctIds.toHashSet()
+            songDao.observeAllSongs().map { all -> all.filter { it.remoteId in wanted } }
+        }
+        return combine(baseFlow, likedSongDao.observeLikedIds()) { entities, likedIds ->
+            val likedSet = likedIds.toHashSet()
+            entities.associate { it.remoteId to it.toSong(isLiked = it.remoteId in likedSet) }
+        }.flowOn(Dispatchers.Default)
+    }
+
+    fun observeSongsForArtist(artist: String): Flow<List<Song>> =
+        combine(songDao.observeSongsByArtist(artist), likedSongDao.observeLikedIds()) { songs, likedIds ->
+            val likedSet = likedIds.toHashSet()
+            collapseExplicitlyLinkedSongs(songs).map { it.toSong(isLiked = it.remoteId in likedSet) }
+        }.flowOn(Dispatchers.Default)
 
     suspend fun getSongsForArtist(artist: String): List<Song> = withContext(Dispatchers.Default) {
         val likedIds = likedSongDao.observeLikedIds().first().toHashSet()
@@ -1479,7 +1975,7 @@ class MusicRepository @Inject constructor(
     fun observeCustomPlaylists(): Flow<List<Playlist>> =
         playlistDao.observePlaylists().combine(playlistDao.observePlaylistTrackArt()) { rows, artEntries ->
             val artByPlaylist = artEntries.groupBy { it.playlistId }.mapValues { (_, entries) ->
-                entries.map { it.artworkUri?.takeIf { u -> u.isNotBlank() } ?: it.uriString }.distinct().take(4)
+                entries.map { it.artworkUri?.takeIf(::isDisplayableArtworkUri) ?: it.uriString }.distinct().take(4)
             }
             rows.map { row ->
                 Playlist(
@@ -1555,15 +2051,31 @@ class MusicRepository @Inject constructor(
         return getCachedSongsForPlaylist(playlistId)
     }
 
+    /** Resolves a playlist identifier (route arg, server ID, or Room UUID) to the canonical Room entity ID. */
+    suspend fun resolvePlaylistId(id: String): String = withContext(Dispatchers.IO) {
+        if (playlistDao.getPlaylist(id) != null) return@withContext id
+        if (id.startsWith(SERVER_PLAYLIST_PREFIX)) {
+            val serverId = id.removePrefix(SERVER_PLAYLIST_PREFIX)
+            val match = playlistDao.getPlaylistsByServerId(serverId).firstOrNull()
+            if (match != null) return@withContext match.id
+        } else {
+            val match = playlistDao.getPlaylistsByServerId(id).firstOrNull()
+            if (match != null) return@withContext match.id
+        }
+        id
+    }
+
     /** Reads the persisted playlist snapshot without waiting for the network. */
     suspend fun getCachedSongsForPlaylist(playlistId: String): List<Song> = withContext(Dispatchers.Default) {
+        val canonicalId = resolvePlaylistId(playlistId)
         val likedIds = likedSongDao.observeLikedIds().first().toHashSet()
-        playlistDao.getSongsForPlaylist(playlistId).map { it.toSong(isLiked = it.remoteId in likedIds) }
+        playlistDao.getSongsForPlaylist(canonicalId).map { it.toSong(isLiked = it.remoteId in likedIds) }
     }
 
     /** Refreshes the stored remote snapshot; callers can show cached songs while this runs. */
     suspend fun refreshPlaylistSongsFromServer(playlistId: String) {
-        val playlist = playlistDao.getPlaylist(playlistId)
+        val canonicalId = resolvePlaylistId(playlistId)
+        val playlist = playlistDao.getPlaylist(canonicalId)
         if (playlist?.ownership == PlaylistEntity.OWNERSHIP_SERVER && playlist.serverPlaylistId != null && !playlist.syncPending && !playlist.deletePending) {
             val refreshWindowMs = 5 * 60 * 1000L
             val snapshotIsFresh = playlist.remoteContentSignature != null &&
@@ -1675,12 +2187,22 @@ class MusicRepository @Inject constructor(
             .digest(songIds.joinToString("\u0000").toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
+    suspend fun initAccountInfoFromPreferences() {
+        if (_playlistAccountInfo.value.username.isBlank()) {
+            val config = preferencesRepository.awaitServerConnectionConfig()
+            if (config.username.isNotBlank()) {
+                _playlistAccountInfo.value = _playlistAccountInfo.value.copy(username = config.username)
+            }
+        }
+    }
+
     suspend fun refreshRemotePlaylists() = withContext(Dispatchers.IO) {
         val (user, token, salt) = subsonicCredentials()
         _playlistAccountInfo.value = PlaylistAccountInfo(username = user)
         val response = subsonicApi.getPlaylists(user, token, salt)
         if (response.response.status != "ok") throw IOException("Could not load server playlists")
-        response.response.playlists?.items.orEmpty().forEach { remote ->
+        val remotePlaylists = response.response.playlists?.items.orEmpty()
+        remotePlaylists.forEach { remote ->
             val matches = playlistDao.getPlaylistsByServerId(remote.id)
             if (matches.size > 1) throw IOException("More than one local playlist is linked to Navidrome playlist ${remote.id}")
             val existing = matches.singleOrNull()
@@ -1706,6 +2228,23 @@ class MusicRepository @Inject constructor(
                     remote.songCount ?: existing.remoteSongCount,
                     remote.owner ?: existing.ownerUsername
                 )
+            }
+        }
+
+        // Pre-cache tracks for server playlists that don't have local cached songs yet
+        val serverPlaylists = remotePlaylists.mapNotNull { remote ->
+            playlistDao.getPlaylistsByServerId(remote.id).firstOrNull()
+        }
+        for (pl in serverPlaylists) {
+            val hasCachedTracks = playlistDao.getSongsForPlaylist(pl.id).isNotEmpty()
+            if (!hasCachedTracks && pl.serverPlaylistId != null && !pl.syncPending && !pl.deletePending) {
+                try {
+                    refreshServerPlaylistSongs(pl)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Non-fatal, continue caching remaining playlists
+                }
             }
         }
         try {
@@ -1831,7 +2370,10 @@ class MusicRepository @Inject constructor(
         const val SERVER_PLAYLIST_PREFIX = "server:"
     }
 
-    suspend fun getPlaylistName(playlistId: String): String = playlistDao.getPlaylistName(playlistId) ?: "PLAYLIST"
+    suspend fun getPlaylistName(playlistId: String): String = withContext(Dispatchers.IO) {
+        val canonicalId = resolvePlaylistId(playlistId)
+        playlistDao.getPlaylistName(canonicalId) ?: "PLAYLIST"
+    }
 
     suspend fun getRemotePlaylistSongCount(playlistId: String): Int =
         playlistDao.getRemoteSongCount(playlistId) ?: 0
@@ -2214,6 +2756,7 @@ class MusicRepository @Inject constructor(
             PlaylistEntity(id = playlistId, name = name, createdAt = System.currentTimeMillis()),
             matched.mapIndexed { index, song -> PlaylistSongEntity(playlistId, song.id, index) }
         )
+        metadataEnrichmentScheduler.scheduleBatch(matched.map { it.id }, batchName = "m3u-import")
         matched.size to entries.size
     }
 
@@ -2259,7 +2802,10 @@ class MusicRepository @Inject constructor(
             if (copied) successCount++ else resolver.delete(destUri, null, null)
         }
 
-        if (successCount > 0) syncLibrary()
+        if (successCount > 0) {
+            syncLibrary()
+            metadataEnrichmentScheduler.scheduleLibrarySweep()
+        }
         successCount
     }
 
@@ -2280,8 +2826,8 @@ class MusicRepository @Inject constructor(
         if (songs.isEmpty()) return@withContext emptyList()
 
         val unresolvedSongs = songs.filter { song ->
-            val hasLocalProvider = song.providerId == "local" && isReadableUri(song.uriString)
-            val hasDownload = !song.downloadedUri.isNullOrBlank() && song.downloadedUri.let(Uri::parse).let(::isReadableDownload)
+            val hasLocalProvider = song.providerId == "local" && song.uriString.isNotBlank()
+            val hasDownload = !song.downloadedUri.isNullOrBlank()
             !hasLocalProvider && !hasDownload
         }
 
@@ -2296,7 +2842,7 @@ class MusicRepository @Inject constructor(
             .flatMap { songDao.getLocalSongsByTitles(it) }
 
         val localEntities = (mappedLocalEntities + titleCandidates).distinctBy { it.remoteId }
-            .filter { isReadableUri(it.uriString) }
+            .filter { it.uriString.isNotBlank() }
 
         val likedIds = likedSongDao.observeLikedIds().first().toHashSet()
 
@@ -2305,8 +2851,8 @@ class MusicRepository @Inject constructor(
             localEntities = localEntities,
             likedSongIds = likedIds,
             isAlreadyPlayable = { s: Song ->
-                (s.providerId == "local" && isReadableUri(s.uriString)) ||
-                (s.downloadedUri?.let(Uri::parse)?.let(::isReadableDownload) == true)
+                (s.providerId == "local" && s.uriString.isNotBlank()) ||
+                !s.downloadedUri.isNullOrBlank()
             }
         )
     }

@@ -391,4 +391,74 @@ class DatabaseMigrationTest {
             context.deleteDatabase(databaseName)
         }
     }
+
+    @Test
+    fun metadataEnrichmentMigrationCreatesTableWhilePreservingSongsAndLyricsCache() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "metadata-enrichment-migration-test.db"
+        context.deleteDatabase(databaseName)
+        val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(databaseName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(25) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE songs (remoteId TEXT NOT NULL PRIMARY KEY, providerId TEXT NOT NULL, providerRemoteId TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, albumId TEXT NOT NULL, duration INTEGER NOT NULL, uriString TEXT NOT NULL, dateAdded INTEGER NOT NULL, trackNumber INTEGER NOT NULL, year INTEGER NOT NULL, folderPath TEXT NOT NULL, sizeBytes INTEGER NOT NULL, navidromeId TEXT, downloadedUri TEXT DEFAULT NULL, genre TEXT NOT NULL DEFAULT '', artworkUri TEXT DEFAULT NULL)")
+                    db.execSQL("CREATE TABLE lyrics_cache (cacheKey TEXT NOT NULL PRIMARY KEY, plainLyrics TEXT, syncedLyrics TEXT, fetchedAtEpochMs INTEGER NOT NULL)")
+                    db.execSQL("INSERT INTO songs (remoteId, providerId, providerRemoteId, title, artist, album, albumId, duration, uriString, dateAdded, trackNumber, year, folderPath, sizeBytes) VALUES ('local:99', 'local', '99', 'Test Track', 'Test Artist', 'Test Album', 'alb-1', 180000, 'content://track/99', 1, 1, 2020, '/Music', 1000)")
+                    db.execSQL("INSERT INTO lyrics_cache VALUES ('key-99', 'existing lyrics', NULL, 456)")
+                }
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(config)
+        try {
+            val db = helper.writableDatabase
+            TerminusDatabase.MIGRATION_25_26.migrate(db)
+            db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metadata_enrichment'").use {
+                check(it.moveToFirst())
+            }
+            db.query("SELECT title FROM songs WHERE remoteId = 'local:99'").use {
+                check(it.moveToFirst())
+                assertEquals("Test Track", it.getString(0))
+            }
+            db.query("SELECT plainLyrics FROM lyrics_cache WHERE cacheKey = 'key-99'").use {
+                check(it.moveToFirst())
+                assertEquals("existing lyrics", it.getString(0))
+            }
+        } finally {
+            helper.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun lyricsWordSyncColumnMigrationPreservesCachedLyrics() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "lyrics-word-sync-migration-test.db"
+        context.deleteDatabase(databaseName)
+        val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(databaseName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(28) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE lyrics_cache (cacheKey TEXT NOT NULL PRIMARY KEY, plainLyrics TEXT, syncedLyrics TEXT, fetchedAtEpochMs INTEGER NOT NULL)")
+                    db.execSQL("INSERT INTO lyrics_cache VALUES ('track:1', 'Hello world', '[00:01.00]<00:01.00>Hello <00:01.50>world', 999)")
+                }
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(config)
+        try {
+            val db = helper.writableDatabase
+            TerminusDatabase.MIGRATION_28_29.migrate(db)
+            db.query("SELECT cacheKey, plainLyrics, syncedLyrics, wordSyncCheckedAtEpochMs FROM lyrics_cache").use { cursor ->
+                check(cursor.moveToFirst())
+                assertEquals("track:1", cursor.getString(0))
+                assertEquals("Hello world", cursor.getString(1))
+                assertEquals("[00:01.00]<00:01.00>Hello <00:01.50>world", cursor.getString(2))
+                assertTrue(cursor.isNull(3))
+            }
+        } finally {
+            helper.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
 }

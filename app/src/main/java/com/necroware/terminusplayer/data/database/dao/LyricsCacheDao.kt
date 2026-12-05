@@ -7,11 +7,15 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.necroware.terminusplayer.data.database.entity.LyricsCacheEntity
 import com.necroware.terminusplayer.data.database.entity.LyricsCacheFileEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LyricsCacheDao {
     @Query("SELECT * FROM lyrics_cache WHERE cacheKey = :cacheKey LIMIT 1")
     suspend fun get(cacheKey: String): LyricsCacheEntity?
+
+    @Query("SELECT * FROM lyrics_cache WHERE cacheKey = :cacheKey LIMIT 1")
+    fun observe(cacheKey: String): Flow<LyricsCacheEntity?>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(entry: LyricsCacheEntity)
@@ -40,4 +44,7 @@ interface LyricsCacheDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM lyrics_cache_files WHERE fileIdentity = :fileIdentity)")
     suspend fun hasFileReference(fileIdentity: String): Boolean
+
+    @Query("UPDATE lyrics_cache SET wordSyncCheckedAtEpochMs = :checkedAtEpochMs WHERE cacheKey = :cacheKey")
+    suspend fun markWordSyncChecked(cacheKey: String, checkedAtEpochMs: Long)
 }

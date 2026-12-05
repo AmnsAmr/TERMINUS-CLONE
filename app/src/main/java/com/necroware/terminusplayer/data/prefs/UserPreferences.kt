@@ -191,6 +191,10 @@ data class UserPreferences(
     val waveformSeekBarEnabled: Boolean = true,
     val lastPlayedSongId: String? = null,
     val lastPlayedPositionMs: Long = 0L,
+    val lastPlayedQueueIds: List<String> = emptyList(),
+    val lastPlayedQueueIndex: Int = 0,
+    val lastPlayedShuffleEnabled: Boolean = false,
+    val lastPlayedRepeatMode: Int = 0,
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
@@ -199,7 +203,9 @@ data class UserPreferences(
     val maxBitRate: Int? = null,
     val downloadMaxBitRate: Int? = null,
     val downloadFolderUri: String? = null,
-    val updateManifestUrl: String = "",
-    val autoCheckUpdates: Boolean = false,
-    val lastUpdateCheckTimestamp: Long = 0L
+    val updateManifestUrl: String = UserPreferencesRepository.PROPOSED_UPDATE_MANIFEST_URL,
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckTimestamp: Long = 0L,
+    val writeEnrichedTagsToFiles: Boolean = false,
+    val acoustIdClientKey: String = ""
 )

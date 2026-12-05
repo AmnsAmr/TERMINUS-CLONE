@@ -3,6 +3,7 @@ package com.necroware.terminusplayer
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.necroware.terminusplayer.data.network.SystemNetworkState
 import com.necroware.terminusplayer.data.prefs.ThemePresetId
 import com.necroware.terminusplayer.data.prefs.ThemeColorRole
 import com.necroware.terminusplayer.data.prefs.MotionPreference
@@ -46,6 +47,7 @@ class MainActivityViewModel @Inject constructor(
     powerSaverState: SystemPowerSaverState,
     uploadQueueManager: com.necroware.terminusplayer.data.repository.UploadQueueManager,
     musicRepository: MusicRepository,
+    networkState: SystemNetworkState,
     private val updateRepository: AppUpdateRepository
 ) : ViewModel() {
 
@@ -114,9 +116,22 @@ class MainActivityViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            val prefs = preferencesRepository.preferences.first()
-            if (prefs.autoCheckUpdates && prefs.updateManifestUrl.isNotBlank()) {
-                updateRepository.checkForUpdate(force = false)
+            val autoCheckIntervalMs = 24 * 60 * 60 * 1000L // 24 hours
+            combine(
+                preferencesRepository.preferences,
+                networkState.isOnline
+            ) { prefs, isOnline ->
+                Triple(prefs.autoCheckUpdates, prefs.updateManifestUrl, isOnline)
+            }.distinctUntilChanged()
+            .collect { (autoCheck, url, isOnline) ->
+                if (autoCheck && isOnline && url.isNotBlank()) {
+                    val prefs = preferencesRepository.preferences.first()
+                    val now = System.currentTimeMillis()
+                    val lastCheck = prefs.lastUpdateCheckTimestamp
+                    if (now - lastCheck >= autoCheckIntervalMs) {
+                        updateRepository.checkForUpdate(force = false)
+                    }
+                }
             }
         }
         viewModelScope.launch {

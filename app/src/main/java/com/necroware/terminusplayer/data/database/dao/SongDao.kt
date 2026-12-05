@@ -50,6 +50,12 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE remoteId = :id LIMIT 1")
     suspend fun getById(id: String): SongEntity?
 
+    @Query("SELECT * FROM songs WHERE remoteId = :id LIMIT 1")
+    fun observeById(id: String): Flow<SongEntity?>
+
+    @Query("SELECT * FROM songs WHERE remoteId IN (:ids)")
+    fun observeByIds(ids: List<String>): Flow<List<SongEntity>>
+
     @Query("SELECT * FROM songs WHERE uriString = :uri OR downloadedUri = :uri ORDER BY CASE WHEN providerId = 'local' THEN 0 ELSE 1 END LIMIT 1")
     suspend fun getByUri(uri: String): SongEntity?
 
@@ -85,6 +91,16 @@ interface SongDao {
 
     @Query("UPDATE songs SET navidromeId = :serverId WHERE remoteId = :localSongId AND providerId = 'local' AND (navidromeId IS NULL OR navidromeId = :serverId) AND NOT EXISTS (SELECT 1 FROM songs other WHERE other.providerId = 'local' AND other.navidromeId = :serverId AND other.remoteId != :localSongId)")
     suspend fun linkLocalSongToNavidrome(localSongId: String, serverId: String): Int
+
+    @Query("UPDATE songs SET title = :title, artist = :artist, album = :album, year = :year, artworkUri = :artworkUri WHERE remoteId = :songId")
+    suspend fun applyEnrichedMetadata(
+        songId: String,
+        title: String,
+        artist: String,
+        album: String,
+        year: Int,
+        artworkUri: String?
+    ): Int
 
     @Query("SELECT * FROM songs ORDER BY dateAdded DESC LIMIT :limit")
     suspend fun mostRecentlyAdded(limit: Int): List<SongEntity>

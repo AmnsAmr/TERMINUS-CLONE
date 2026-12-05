@@ -1,7 +1,16 @@
 package com.necroware.terminusplayer.di
 
+import com.necroware.terminusplayer.BuildConfig
+import com.necroware.terminusplayer.data.api.metadata.AcoustIdApiService
+import com.necroware.terminusplayer.data.api.metadata.CoverArtArchiveApiService
+import com.necroware.terminusplayer.data.api.metadata.MusicBrainzApiService
 import com.necroware.terminusplayer.data.api.subsonic.SubsonicApiService
+import com.necroware.terminusplayer.data.api.lyrics.BetterLyricsApiService
 import com.necroware.terminusplayer.data.api.lyrics.LrclibApiService
+import com.necroware.terminusplayer.data.api.lyrics.LyricsPlusApiService
+import com.necroware.terminusplayer.data.repository.lyrics.BetterLyricsProvider
+import com.necroware.terminusplayer.data.repository.lyrics.LyricsPlusLyricsProvider
+import com.necroware.terminusplayer.data.repository.lyrics.RemoteLyricsProvider
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.provider.buildSubsonicToken
 import com.necroware.terminusplayer.data.provider.newSubsonicSalt
@@ -91,20 +100,124 @@ object NetworkModule {
         return retrofit.create(com.necroware.terminusplayer.data.api.custom.NavidromeNativeApiService::class.java)
     }
 
+    private fun buildLyricsOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(java.time.Duration.ofSeconds(4))
+        .readTimeout(java.time.Duration.ofSeconds(6))
+        .callTimeout(java.time.Duration.ofSeconds(8))
+        .addInterceptor { chain ->
+            chain.proceed(
+                chain.request().newBuilder()
+                    .header("User-Agent", "Terminus/${BuildConfig.VERSION_NAME} (Android)")
+                    .build()
+            )
+        }
+        .build()
+
     @Provides
     @Singleton
     fun provideLrclibApiService(moshi: Moshi): LrclibApiService {
-        val client = OkHttpClient.Builder()
-            .callTimeout(java.time.Duration.ofMillis(1_700))
-            .addInterceptor { chain ->
-                chain.proceed(chain.request().newBuilder().header("User-Agent", "Terminus/0.2.0 (Android)").build())
-            }
-            .build()
         val retrofit = Retrofit.Builder()
             .baseUrl("https://lrclib.net/")
-            .client(client)
+            .client(buildLyricsOkHttpClient())
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
         return retrofit.create(LrclibApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideLyricsPlusApiService(moshi: Moshi): LyricsPlusApiService {
+        val retrofit = Retrofit.Builder()
+            .baseUrl("https://lyricsplus.binimum.org/")
+            .client(buildLyricsOkHttpClient())
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+        return retrofit.create(LyricsPlusApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideBetterLyricsApiService(moshi: Moshi): BetterLyricsApiService {
+        val retrofit = Retrofit.Builder()
+            .baseUrl("https://lyrics-api.boidu.dev/")
+            .client(buildLyricsOkHttpClient())
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+        return retrofit.create(BetterLyricsApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideWordLyricsProviders(
+        lyricsPlus: LyricsPlusLyricsProvider,
+        betterLyrics: BetterLyricsProvider
+    ): List<RemoteLyricsProvider> = listOf(lyricsPlus, betterLyrics)
+
+    @Provides
+    @Singleton
+    fun provideMusicBrainzApiService(moshi: Moshi): MusicBrainzApiService {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(java.time.Duration.ofSeconds(10))
+            .readTimeout(java.time.Duration.ofSeconds(15))
+            .addInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header("User-Agent", "Terminus/${BuildConfig.VERSION_NAME} (Android; com.necroware.terminusplayer)")
+                        .header("Accept", "application/json")
+                        .build()
+                )
+            }
+            .build()
+        return Retrofit.Builder()
+            .baseUrl("https://musicbrainz.org/ws/2/")
+            .client(client)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(MusicBrainzApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideCoverArtArchiveApiService(moshi: Moshi): CoverArtArchiveApiService {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(java.time.Duration.ofSeconds(10))
+            .readTimeout(java.time.Duration.ofSeconds(15))
+            .addInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header("User-Agent", "Terminus/${BuildConfig.VERSION_NAME} (Android; com.necroware.terminusplayer)")
+                        .header("Accept", "application/json")
+                        .build()
+                )
+            }
+            .build()
+        return Retrofit.Builder()
+            .baseUrl("https://coverartarchive.org/")
+            .client(client)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(CoverArtArchiveApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideAcoustIdApiService(moshi: Moshi): AcoustIdApiService {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(java.time.Duration.ofSeconds(10))
+            .readTimeout(java.time.Duration.ofSeconds(15))
+            .addInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header("User-Agent", "Terminus/${BuildConfig.VERSION_NAME} (Android; com.necroware.terminusplayer)")
+                        .build()
+                )
+            }
+            .build()
+        return Retrofit.Builder()
+            .baseUrl("https://api.acoustid.org/v2/")
+            .client(client)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(AcoustIdApiService::class.java)
     }
 }

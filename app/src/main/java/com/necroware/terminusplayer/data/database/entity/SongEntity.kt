@@ -12,7 +12,8 @@ import androidx.room.ColumnInfo
         Index(value = ["artist"]),
         Index(value = ["album"]),
         Index(value = ["folderPath"]),
-        Index(value = ["genre"])
+        Index(value = ["genre"]),
+        Index(value = ["dateAdded", "remoteId"])
     ]
 )
 data class SongEntity(

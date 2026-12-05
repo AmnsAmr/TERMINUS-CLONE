@@ -6,12 +6,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.necroware.terminusplayer.data.database.dao.LikedSongDao
 import com.necroware.terminusplayer.data.database.dao.LyricsCacheDao
+import com.necroware.terminusplayer.data.database.dao.MetadataEnrichmentDao
 import com.necroware.terminusplayer.data.database.dao.PlayEventDao
 import com.necroware.terminusplayer.data.database.dao.PlaylistDao
 import com.necroware.terminusplayer.data.database.dao.SongDao
 import com.necroware.terminusplayer.data.database.entity.LikedSongEntity
 import com.necroware.terminusplayer.data.database.entity.LyricsCacheEntity
 import com.necroware.terminusplayer.data.database.entity.LyricsCacheFileEntity
+import com.necroware.terminusplayer.data.database.entity.MetadataEnrichmentEntity
 import com.necroware.terminusplayer.data.database.entity.PlayEventEntity
 import com.necroware.terminusplayer.data.database.entity.PlaylistEntity
 import com.necroware.terminusplayer.data.database.entity.PlaylistSongEntity
@@ -28,9 +30,10 @@ import com.necroware.terminusplayer.data.database.entity.UploadQueueEntity
         PlaylistSongEntity::class,
         LyricsCacheEntity::class,
         LyricsCacheFileEntity::class,
-        UploadQueueEntity::class
+        UploadQueueEntity::class,
+        MetadataEnrichmentEntity::class
     ],
-    version = 25,
+    version = 29,
     exportSchema = false
 )
 abstract class TerminusDatabase : RoomDatabase() {
@@ -40,6 +43,7 @@ abstract class TerminusDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun lyricsCacheDao(): LyricsCacheDao
     abstract fun uploadQueueDao(): com.necroware.terminusplayer.data.database.dao.UploadQueueDao
+    abstract fun metadataEnrichmentDao(): MetadataEnrichmentDao
 
     companion object {
         const val DATABASE_NAME = "terminus.db"
@@ -234,6 +238,70 @@ abstract class TerminusDatabase : RoomDatabase() {
         val MIGRATION_24_25 = object : Migration(24, 25) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE upload_queue ADD COLUMN maxBitRate INTEGER DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS metadata_enrichment (
+                        songId TEXT NOT NULL PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        matchSource TEXT,
+                        matchConfidence REAL NOT NULL,
+                        musicBrainzRecordingId TEXT,
+                        musicBrainzReleaseId TEXT,
+                        acoustId TEXT,
+                        enrichedTitle TEXT,
+                        enrichedArtist TEXT,
+                        enrichedAlbum TEXT,
+                        enrichedYear INTEGER,
+                        enrichedArtworkUrl TEXT,
+                        artworkWidth INTEGER,
+                        artworkHeight INTEGER,
+                        artworkQualityScore REAL,
+                        lyricsStatus TEXT NOT NULL DEFAULT 'PENDING',
+                        manuallyEditedFields TEXT NOT NULL DEFAULT '',
+                        manualOverrideAtEpochMs INTEGER,
+                        attemptCount INTEGER NOT NULL,
+                        lastError TEXT,
+                        lastMetadataSignature TEXT NOT NULL DEFAULT '',
+                        enrichedAtEpochMs INTEGER,
+                        nextRetryAfterEpochMs INTEGER,
+                        updatedAtEpochMs INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_metadata_enrichment_status ON metadata_enrichment(status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_metadata_enrichment_nextRetryAfterEpochMs ON metadata_enrichment(nextRetryAfterEpochMs)")
+            }
+        }
+
+        val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_dateAdded_remoteId ON songs(dateAdded, remoteId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_metadata_enrichment_status_nextRetryAfterEpochMs ON metadata_enrichment(status, nextRetryAfterEpochMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_metadata_enrichment_lyricsStatus_updatedAtEpochMs ON metadata_enrichment(lyricsStatus, updatedAtEpochMs)")
+            }
+        }
+
+        val MIGRATION_27_28 = object : Migration(27, 28) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestionStatus TEXT NOT NULL DEFAULT 'NONE'")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestedTitle TEXT")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestedArtist TEXT")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestedAlbum TEXT")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestedYear INTEGER")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestedArtworkUrl TEXT")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN suggestionConfidence REAL")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN decisionReason TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE metadata_enrichment ADD COLUMN fileTagWriteStatus TEXT NOT NULL DEFAULT 'NOT_ATTEMPTED'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_metadata_enrichment_suggestionStatus ON metadata_enrichment(suggestionStatus)")
+            }
+        }
+
+        val MIGRATION_28_29 = object : Migration(28, 29) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lyrics_cache ADD COLUMN wordSyncCheckedAtEpochMs INTEGER DEFAULT NULL")
             }
         }
     }
