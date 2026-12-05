@@ -11,9 +11,9 @@ Terminus uses **AndroidX Media3** for audio playback. The architecture is split 
 ```mermaid
 flowchart LR
     subgraph UIContext ["UI Process / Coroutine Scopes"]
-        SCREEN["NowPlayingScreen"]
-        VM["MainActivityViewModel"]
-        PC["PlaybackController"]
+        SCREEN["NowPlayingScreen / LibraryScreen"]
+        VM["PlaybackViewModel"]
+        PC["PlaybackController (@Singleton)"]
         SCREEN -->|"User Tap / Seek / Skip"| VM
         VM -->|"Direct API Call"| PC
     end
@@ -30,19 +30,23 @@ flowchart LR
         SESSION["MediaSession"]
         EXO["ExoPlayer"]
         EQ["TerminusEqualizerAudioProcessor"]
+        SPEC["TeeAudioProcessor -> AudioSpectrum"]
         TRACKER["ActivePlayTracker"]
         
         TOKEN <--> SESSION
         SESSION --> MS
         MS --> EXO
         EXO -->|"AudioProcessor chain"| EQ
+        EQ -->|"AudioBufferSink"| SPEC
         EXO -->|"Player.Listener"| TRACKER
     end
 
     subgraph AudioPipeline ["Android System Audio Engine"]
-        AF["AudioManager (Audio Focus)"]
+        NOISY["Becoming Noisy Receiver (ExoPlayer)"]
+        FOCUS["Media3 AudioFocusManager"]
         NOTIF["MediaNotification (Lockscreen/System UI)"]
-        MS <-->|"Request / Abandon Focus"| AF
+        EXO -->|"setHandleAudioBecomingNoisy(true)"| NOISY
+        EXO -->|"setAudioAttributes(MUSIC, handleAudioFocus=true)"| FOCUS
         MS -->|"Foreground Notification"| NOTIF
     end
 ```
@@ -158,17 +162,18 @@ stateDiagram-v2
 
 ---
 
-## 4. Audio Focus Policy
+## 4. Audio Focus, Becoming Noisy & Recovery Policy
 
-`MusicService` monitors system audio focus changes via `AudioManager`:
+- **Audio Focus (Media3 Built-In):** [`MusicService`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/playback/MusicService.kt) builds `ExoPlayer` with [`createMusicAudioAttributes()`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/playback/PlaybackReliabilityHelpers.kt) (`C.USAGE_MEDIA`, `C.AUDIO_CONTENT_TYPE_MUSIC`) and `handleAudioFocus = true`, delegating focus request/loss/transient resume/ducking directly to Media3 alongside `setHandleAudioBecomingNoisy(true)`.
+- **Centralized Error Recovery:** Queue mutation on `PlaybackException` is owned exclusively by `MusicService` via [`PlaybackErrorRecoveryCoordinator`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/playback/PlaybackReliabilityHelpers.kt), preventing dual-removal races with `PlaybackController` while emitting `PlaybackErrorEvent` / `connectionError` to the UI.
+- **Diagnostic Intents:** Incoming `TEST_EQ_*` intents are validated through [`DiagnosticIntentPolicy`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/playback/PlaybackReliabilityHelpers.kt) (`BuildConfig.DEBUG`, exact allowlist, empty extras check) and ignored completely in release builds.
 
-| Focus Event | Behavior |
+| Event | Implemented Behavior |
 | :--- | :--- |
-| **`AUDIOFOCUS_GAIN`** | Resumes playback or restores volume to 100% if previously ducked. |
-| **`AUDIOFOCUS_LOSS_TRANSIENT`** | Pauses playback temporarily (e.g., incoming phone call, turn-by-turn navigation). Resumes automatically when focus returns. |
-| **`AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`** | Lowers playback volume (ducks) temporarily without pausing. |
-| **`AUDIOFOCUS_LOSS`** | Permanent focus loss (another music app started). Pauses playback and abandons audio focus. |
-| **`ACTION_AUDIO_BECOMING_NOISY`** | Headphones or Bluetooth unplugged/disconnected. Instantly pauses playback to prevent unwanted loud audio output. |
+| **`ACTION_AUDIO_BECOMING_NOISY`** | Headphone or Bluetooth disconnection pauses playback immediately. |
+| **`AUDIOFOCUS_GAIN` / `LOSS` / `LOSS_TRANSIENT`** | Media3 requests `AUDIOFOCUS_GAIN` on play, pauses on permanent/transient loss, and resumes transient interruptions on regain. |
+| **`AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`** | Media3 ducks output via `volumeMultiplier` without stopping playback or colliding with crossfade fades. |
+| **`onPlayerError`** | `MusicService` verifies failing `mediaId`, removes only that item in multi-track queues, prepares/resumes, and notifies `PlaybackController` without duplicate queue edits. |
 
 ---
 
@@ -176,5 +181,5 @@ stateDiagram-v2
 
 To populate the listening statistics screens (`StatsScreen`):
 1. **Granular Listening Time**: `ActivePlayTracker` measures actual milliseconds spent playing, subtracting pause and buffering times.
-2. **Qualification Threshold**: An event is marked `completed = true` when played past 50% of track duration (or 30 seconds for long audio).
-3. **Database Insertion**: On track transition or playback stop, `MusicService` asynchronously writes a `PlayEventEntity` into `TerminusDatabase` via `StatsRepository` on `Dispatchers.IO`.
+2. **Qualification Threshold**: Plays shorter than `3_000 ms` are discarded. An event is marked `completed = true` only when `completedAtEnd && play.durationMs > 0L && activeMs >= (play.durationMs * 0.9).toLong()` (90% of track duration + natural end/auto-transition).
+3. **Database Insertion & Scrobbling**: On track transition or playback stop, `MusicService` asynchronously writes a `PlayEventEntity` into `TerminusDatabase` via `StatsRepository` on `Dispatchers.IO`, and triggers `musicRepository.scrobble(finished.songId)` (currently best-effort; failed scrobbles are not queued for offline retry).

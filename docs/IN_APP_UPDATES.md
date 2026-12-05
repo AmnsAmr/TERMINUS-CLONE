@@ -14,7 +14,7 @@ Terminus implements an autonomous in-app update mechanism that directly queries 
 - **Dual Verification:**
   - **Streaming SHA-256 Checksum:** Verifies file integrity bit-for-bit without loading large files into memory.
   - **Package & Signing Identity Verification:** Inspects the APK's `packageName` (`com.necroware.terminusplayer`), `versionCode`, and cryptographic signing certificate against the installed application before invoking Android's installer.
-  - **Cryptographic Manifest Signature:** Supports ECDSA (SHA256withECDSA) signatures over the manifest payload (`versionCode:sha256:apkUrl`) to guarantee authenticity even if DNS or the hosting server is compromised.
+  - **Cryptographic Manifest Signature:** `DefaultManifestSignatureVerifier` supports ECDSA (`SHA256withECDSA`) signatures over `"$versionCode:$sha256:$apkUrl"`. *(Known P0 Gap: `di/UpdateModule.kt` currently passes `publicKeyDerBase64 = null`, so manifests evaluate as `SkippedUnsigned`, and `scripts/release.sh` omits `signature`. Also, `DefaultAppUpdateRepository.cancelDownload()` does not cancel an active coroutine because `downloadJob` is never assigned.)*
 - **Atomic File Management:** Downloads stream into a temporary `.tmp` file and are only committed to a final `.apk` filename upon successful download and verification. Incomplete or corrupted files are immediately purged.
 
 ---

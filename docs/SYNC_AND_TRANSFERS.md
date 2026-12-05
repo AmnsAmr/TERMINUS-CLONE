@@ -21,7 +21,7 @@ flowchart TD
         USW["UploadWorker (Transfers)"]
         PSW["PlaylistSyncWorker"]
         LSW_LIKE["LikeSyncWorker"]
-        LCW["LyricsCacheWorker"]
+        MEW["MetadataEnrichmentWorker (+ LyricsCacheWorker forwarder)"]
     end
 
     subgraph Repositories ["Repository Abstraction"]
@@ -29,10 +29,11 @@ flowchart TD
         TUR["NavidromeUploadRepository"]
         DTR["DownloadTransferRepository"]
         PR["PlaylistRepository"]
+        MER["MetadataEnrichmentRepository"]
     end
 
     subgraph RemoteServer ["Navidrome Server (Subsonic API)"]
-        REST["REST Endpoints (/rest/getArtists, /rest/upload, etc.)"]
+        REST["REST Endpoints (/rest/search3, /rest/upload, /rest/stream, etc.)"]
     end
 
     subgraph LocalStorage ["Local SQLite & Media Storage"]
@@ -51,7 +52,8 @@ flowchart TD
     USW --> DTR
     PSW --> PR
     LSW_LIKE --> MR
-    LCW --> MR
+    MEW --> MER
+    MER --> MR
 
     MR <-->|"Subsonic API"| REST
     TUR -->|"Multipart Upload"| REST
@@ -119,7 +121,7 @@ The download subsystem is orchestrated via [DownloadTransferRepository](file:///
    - On byte stream completion, `destination.publish()` sets `IS_PENDING = 0`, commits the file, and links `songDao.setDownloadedUri(songId, uri)`.
    - If a previous download existed under a different format/URI, `cleanupInterruptedDownload(previousDownloadedUri)` safely removes the stale file.
    - On cancellation or failure, `destination.delete()` is called immediately to prevent corrupted partial files from remaining on disk.
-   - Warmup is scheduled via `scheduleLyricsWarmup(songId)` to pre-cache synchronized lyrics for offline use.
+   - Metadata and lyrics enrichment is scheduled via `MetadataEnrichmentScheduler` (`MetadataEnrichmentWorker`). Missing download tags are also backfilled immediately when supported via `AudioTagWriter`.
 
 ---
 
@@ -136,16 +138,17 @@ sequenceDiagram
 
     W->>Repo: syncLibrary()
     Repo->>Prov: fetchRemoteCatalog()
-    Prov->>API: /rest/getArtists
-    API-->>Prov: Artists List (XML/JSON)
-    Prov->>API: /rest/getAlbum (per modified album)
-    API-->>Prov: Tracks with Metadata & Navidrome IDs
+    loop Paginated rest/search3 (songCount=500, songOffset)
+        Prov->>API: /rest/search3 (query="", songCount=500, songOffset)
+        API-->>Prov: Track Page with Metadata & Navidrome IDs
+    end
     
-    Prov-->>Repo: List<Song>
+    Prov-->>Repo: Deduplicated List<SongEntity> (or throws on mid-sync error)
     Repo->>DB: Query existing remoteIds for provider
     DB-->>Repo: Existing Catalog
 
     Note over Repo: Compute Catalog Diff (Additions, Modifications, Deletions)
+    Note over Prov,DB: Mid-sync failures abort before reconciliation, preserving existing rows
     
     Repo->>DB: songDao.upsert(newOrUpdatedSongs)
     Repo->>DB: songDao.deleteRemoved(staleSongs)
@@ -165,3 +168,12 @@ sequenceDiagram
 ### Playlists (`PlaylistSyncWorker`)
 - **Server Signature Checking**: Every playlist sync computes a `remoteContentSignature` based on track IDs and order.
 - **Conflict Flagging**: If a playlist was modified both locally and on the server simultaneously, `conflictRemoteSignature` and `conflictRemoteSongIds` are recorded, and the UI presents a conflict resolution prompt rather than destructively overwriting user playlists.
+
+---
+
+## 5. Background Metadata Enrichment (`MetadataEnrichmentWorker`)
+
+- **Legacy Upgrade Safety**: Deprecated [`LyricsCacheWorker`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/sync/LyricsCacheWorker.kt) remains as a forwarding worker so persisted pre-enrichment WorkManager jobs migrate into `MetadataEnrichmentWorker` without `ClassNotFoundException` crashes (removal planned after 2 release cycles).
+- **Offline-First Single-Track Flow**: `MetadataEnrichmentScheduler.scheduleSong()` runs without a network constraint to evaluate embedded file tags, local artwork dimensions, and `.lrc`/embedded lyrics offline; if remote MusicBrainz / Cover Art Archive / LRCLIB lookup is needed while offline (`DeferredOffline`), `MetadataEnrichmentWorker` schedules `scheduleSongWhenConnected()` (`NetworkType.CONNECTED`) instead of consuming retry attempts.
+- **Bounded Sweep & Continuation**: Library sweeps select bounded batches via SQL `UNION ALL` + `LIMIT` (`findCandidateSongIds`), chain follow-up batches via `scheduleSweepContinuation()` up to `MAX_CONTINUATION_STEPS = 1_000`, respect `OptionalWorkGate`, and use exponential backoff (`BackoffPolicy.EXPONENTIAL`).
+- **Mixed-Batch Rescheduling & Optional Local File Writeback**: On mixed batches, only `deferredRetryIds` / `deferredOfflineIds` are re-enqueued so completed items are never re-processed. When `UserPreferences.writeEnrichedTagsToFiles` is enabled, [`ScopedStorageAudioTagUpdater`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/data/repository/enrichment/LocalAudioTagWriteCoordinator.kt) updates local/downloaded audio files outside Room transactions while skipping streams and tracks actively playing in [`ActivePlaybackMonitor`](file:///home/amns/Projects/Terminus/app/src/main/java/com/necroware/terminusplayer/data/repository/enrichment/LocalAudioTagWriteCoordinator.kt).
