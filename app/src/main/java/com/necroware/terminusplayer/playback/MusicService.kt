@@ -23,26 +23,35 @@ import com.necroware.terminusplayer.data.prefs.PRESET_ID_CUSTOM
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import com.necroware.terminusplayer.data.repository.MusicRepository
 import com.necroware.terminusplayer.data.repository.StatsRepository
+import com.necroware.terminusplayer.data.model.Song
 import com.necroware.terminusplayer.util.albumIdOrNull
+import com.necroware.terminusplayer.util.hasEquivalentSongMetadata
 import com.necroware.terminusplayer.util.localFolderPathOrNull
 import com.necroware.terminusplayer.util.providerIdOrNull
 import com.necroware.terminusplayer.util.streamOffsetMsOrZero
 import com.necroware.terminusplayer.util.toMediaItem
 import com.necroware.terminusplayer.util.withStreamUriAndOffset
+import com.necroware.terminusplayer.util.withUpdatedSongMetadata
 import com.necroware.terminusplayer.util.EXTERNAL_AUDIO_MEDIA_ID_PREFIX
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.necroware.terminusplayer.BuildConfig
+import com.necroware.terminusplayer.data.repository.enrichment.ActivePlaybackMonitor
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -59,6 +68,9 @@ class MusicService : MediaSessionService() {
 
     @Inject
     lateinit var audioSpectrum: AudioSpectrum
+
+    @Inject
+    lateinit var activePlaybackMonitor: ActivePlaybackMonitor
 
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
@@ -82,15 +94,54 @@ class MusicService : MediaSessionService() {
     private var qualityRefreshJob: Job? = null
 
     private val activePlayTracker = ActivePlayTracker()
+    private val activeQueueIds = MutableStateFlow<List<String>>(emptyList())
+    private val errorRecoveryCoordinator = PlaybackErrorRecoveryCoordinator()
+    private val sessionExtrasLock = Any()
+    private val currentSessionExtras = android.os.Bundle()
+    private var isRestoringSession = false
 
     private val analyticsListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             android.util.Log.i("EQ_DIAG", "[EVENT] onMediaItemTransition: title='${mediaItem?.mediaMetadata?.title}', id='${mediaItem?.mediaId}', reason=$reason")
+            activePlaybackMonitor.updatePlaybackState(
+                mediaId = mediaItem?.mediaId,
+                isPlaying = player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE)
+            )
+            publishActiveQueueIds()
+            persistPlaybackSnapshotAsync()
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                activePlayTracker.isTracking(mediaItem?.mediaId)
+            ) {
+                val md = mediaItem?.mediaMetadata
+                activePlayTracker.updateMetadata(
+                    songId = mediaItem?.mediaId,
+                    artist = md?.artist?.toString().orEmpty(),
+                    album = md?.albumTitle?.toString().orEmpty(),
+                    albumId = md?.albumIdOrNull() ?: ""
+                )
+                return
+            }
             flushCurrentTrack(completedAtEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
             startTracking(mediaItem?.mediaMetadata, mediaItem?.mediaId)
             if (crossfadeSettings.enabled && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 startFadeIn()
             }
+        }
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            if (isRestoringSession && player.mediaItemCount > 1) {
+                isRestoringSession = false
+            }
+            publishActiveQueueIds()
+            persistPlaybackSnapshotAsync()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            persistPlaybackSnapshotAsync()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            persistPlaybackSnapshotAsync()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -102,12 +153,41 @@ class MusicService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             android.util.Log.i("EQ_DIAG", "[EVENT] onIsPlayingChanged: isPlaying=$isPlaying")
+            activePlaybackMonitor.updatePlaybackState(
+                mediaId = player.currentMediaItem?.mediaId,
+                isPlaying = isPlaying
+            )
             audioSpectrum.setPlaying(isPlaying)
             activePlayTracker.onIsPlayingChanged(
                 isPlaying = isPlaying,
                 nowElapsedMs = SystemClock.elapsedRealtime(),
                 nowEpochMs = System.currentTimeMillis()
             )
+            if (!isPlaying) {
+                persistPlaybackSnapshotAsync()
+            }
+        }
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            android.util.Log.w("MusicService", "Playback error encountered: ${error.message}", error)
+            val failingItem = player.currentMediaItem
+            val failingMediaId = failingItem?.mediaId
+            val failingIndex = player.currentMediaItemIndex
+            val outcome = errorRecoveryCoordinator.recover(
+                target = PlayerRecoverableQueueTarget(player),
+                failingMediaId = failingMediaId,
+                failingIndex = failingIndex
+            )
+            val seq = errorRecoveryCoordinator.nextErrorSequence()
+            val errorMsg = error.message?.takeIf { it.isNotBlank() } ?: "Unable to play this audio file"
+            publishSessionExtras {
+                putLong(EXTRA_PLAYBACK_ERROR_SEQ, seq)
+                putString(EXTRA_PLAYBACK_ERROR_MESSAGE, errorMsg)
+                putString(EXTRA_PLAYBACK_ERROR_MEDIA_ID, failingMediaId)
+            }
+            if (outcome == RecoveryOutcome.SINGLE_ITEM_STOPPED) {
+                activePlaybackMonitor.updatePlaybackState(failingMediaId, false)
+            }
         }
     }
 
@@ -152,6 +232,7 @@ class MusicService : MediaSessionService() {
 
         player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(createMusicAudioAttributes(), /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
         android.util.Log.i("EQ_DIAG", "[INIT] ExoPlayer created: hash=${player.hashCode()}")
@@ -160,9 +241,9 @@ class MusicService : MediaSessionService() {
         player.addListener(analyticsListener)
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioSessionIdChanged(eventTime: AnalyticsListener.EventTime, audioSessionId: Int) {
-                mediaSession?.setSessionExtras(android.os.Bundle().apply {
-                    putInt("audio_session_id", audioSessionId)
-                })
+                publishSessionExtras {
+                    putInt(EXTRA_AUDIO_SESSION_ID, audioSessionId)
+                }
             }
         })
 
@@ -174,13 +255,26 @@ class MusicService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val initialExtras = android.os.Bundle().apply {
-            putInt("audio_session_id", player.audioSessionId)
+        val initialExtras = synchronized(sessionExtrasLock) {
+            currentSessionExtras.putInt(EXTRA_AUDIO_SESSION_ID, player.audioSessionId)
+            android.os.Bundle(currentSessionExtras)
         }
-        mediaSession = MediaSession.Builder(this, player)
+        val sessionPlayer = object : androidx.media3.common.ForwardingPlayer(player) {
+            override fun getMediaMetadata(): MediaMetadata {
+                val itemMetadata = this@MusicService.player.currentMediaItem?.mediaMetadata
+                return if (itemMetadata?.providerIdOrNull() != null) {
+                    itemMetadata
+                } else {
+                    super.getMediaMetadata()
+                }
+            }
+        }
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(pendingIntent)
             .setExtras(initialExtras)
             .build()
+
+        startLiveMetadataObserver()
 
         serviceScope.launch {
             var lastMaxBitRate: Int? = null
@@ -264,12 +358,12 @@ class MusicService : MediaSessionService() {
                     "OFF"
                 }
 
-                mediaSession?.setSessionExtras(android.os.Bundle().apply {
-                    putInt("audio_session_id", player.audioSessionId)
-                    putString("eq_status_label", eqStatusLabel)
-                    putString("eq_preset_name", effectivePresetName)
-                    putString("audio_output_device", device.displayName)
-                })
+                publishSessionExtras {
+                    putInt(EXTRA_AUDIO_SESSION_ID, player.audioSessionId)
+                    putString(EXTRA_EQ_STATUS_LABEL, eqStatusLabel)
+                    putString(EXTRA_EQ_PRESET_NAME, effectivePresetName)
+                    putString(EXTRA_AUDIO_OUTPUT_DEVICE, device.displayName)
+                }
 
                 if (lastExcludedFolders != prefs.excludedFolders) {
                     lastExcludedFolders = prefs.excludedFolders
@@ -284,44 +378,22 @@ class MusicService : MediaSessionService() {
             }
         }
 
-        // Restore last session
-        serviceScope.launch {
-            val prefs = preferencesRepository.preferences.first()
-            val lastId = prefs.lastPlayedSongId
-            if (lastId != null) {
-                val songs = musicRepository.observeAllSongs().first()
-                // Preferences may still contain a pre-namespacing song ID after
-                // a database migration. Resolve it only when unambiguous, then
-                // persist the new database identity for the next restore.
-                val song = songs.find { it.id == lastId }
-                    ?: songs.singleOrNull { it.providerRemoteId == lastId }
-                if (song != null) {
-                    if (song.id != lastId) {
-                        preferencesRepository.setLastPlayed(song.id, prefs.lastPlayedPositionMs)
-                    }
-                    val uri = musicRepository.getSongUri(song.id)
-                    val item = song.toMediaItem().buildUpon()
-                        .setUri(android.net.Uri.parse(uri ?: song.uriString))
-                        .build()
-                    withContext(Dispatchers.Main) {
-                        if (player.mediaItemCount == 0) {
-                            player.setMediaItem(item, prefs.lastPlayedPositionMs)
-                            player.prepare()
-                        }
-                    }
-                }
-            }
-        }
+        restoreLastSession()
 
         startSavePositionTicker()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (action != null && action.startsWith("com.necroware.terminusplayer.TEST_EQ_")) {
+        if (DiagnosticIntentPolicy.isDiagnosticAction(action)) {
+            val command = DiagnosticIntentPolicy.resolve(intent, isDebugBuild = BuildConfig.DEBUG)
+            if (command == null) {
+                android.util.Log.w("MusicService", "Rejected diagnostic intent action=$action (debug=${BuildConfig.DEBUG})")
+                return super.onStartCommand(intent, flags, startId)
+            }
             serviceScope.launch {
-                when (action) {
-                    "com.necroware.terminusplayer.TEST_EQ_PLAY_TONE" -> {
+                when (command) {
+                    DiagnosticCommand.PLAY_TONE_60HZ -> {
                         android.util.Log.i("EQ_DIAG", "[TEST_CMD] Playing 60Hz test tone in repeat mode")
                         withContext(Dispatchers.Main) {
                             val uri = android.net.Uri.parse("file:///sdcard/Music/test_tone_60hz.wav")
@@ -341,21 +413,21 @@ class MusicService : MediaSessionService() {
                             player.play()
                         }
                     }
-                    "com.necroware.terminusplayer.TEST_EQ_A" -> {
+                    DiagnosticCommand.EQ_DISABLED -> {
                         android.util.Log.i("EQ_DIAG", "[TEST_CMD] Executing Config A: EQ Disabled")
                         preferencesRepository.setEqualizerEnabled(false)
                     }
-                    "com.necroware.terminusplayer.TEST_EQ_B" -> {
+                    DiagnosticCommand.EQ_FLAT -> {
                         android.util.Log.i("EQ_DIAG", "[TEST_CMD] Executing Config B: EQ Enabled, 0 dB all bands")
                         preferencesRepository.setEqualizerEnabled(true)
                         preferencesRepository.setEqualizerBands(listOf(0, 0, 0, 0, 0))
                     }
-                    "com.necroware.terminusplayer.TEST_EQ_C" -> {
+                    DiagnosticCommand.EQ_BOOST_LOW -> {
                         android.util.Log.i("EQ_DIAG", "[TEST_CMD] Executing Config C: EQ Enabled, Band 0 = +12 dB, others = 0 dB")
                         preferencesRepository.setEqualizerEnabled(true)
                         preferencesRepository.setEqualizerBands(listOf(12, 0, 0, 0, 0))
                     }
-                    "com.necroware.terminusplayer.TEST_EQ_D" -> {
+                    DiagnosticCommand.EQ_CUT_LOW -> {
                         android.util.Log.i("EQ_DIAG", "[TEST_CMD] Executing Config D: EQ Enabled, Band 0 = -12 dB, others = 0 dB")
                         preferencesRepository.setEqualizerEnabled(true)
                         preferencesRepository.setEqualizerBands(listOf(-12, 0, 0, 0, 0))
@@ -366,9 +438,23 @@ class MusicService : MediaSessionService() {
         return super.onStartCommand(intent, flags, startId)
     }
 
+    private fun publishSessionExtras(update: android.os.Bundle.() -> Unit) {
+        val snapshot = synchronized(sessionExtrasLock) {
+            currentSessionExtras.update()
+            android.os.Bundle(currentSessionExtras)
+        }
+        mediaSession?.setSessionExtras(snapshot)
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val snapshot = capturePlaybackSnapshotOnMain()
+        if (snapshot != null) {
+            serviceScope.launch(kotlinx.coroutines.NonCancellable) {
+                saveCapturedSnapshot(snapshot)
+            }
+        }
         val player = mediaSession?.player ?: return
         if (!player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -377,25 +463,66 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        val snapshot = capturePlaybackSnapshotOnMain()
+        if (snapshot != null) {
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(400L) {
+                    saveCapturedSnapshot(snapshot)
+                }
+            }
+        }
         synchronized(playEventJobsLock) { serviceDestroying = true }
         flushCurrentTrack()
         synchronized(playEventJobsLock) {
             if (playEventJobs.isEmpty()) playEventScope.cancel()
         }
         audioSpectrum.setPlaying(false)
+        activePlaybackMonitor.updatePlaybackState(null, false)
         fadeInJob?.cancel()
         fadeTickerJob?.cancel()
         savePositionJob?.cancel()
         qualityRefreshJob?.cancel()
         audioOutputDeviceManager.stop()
         mediaSession?.run {
-            player.release()
             release()
             mediaSession = null
         }
+        player.release()
         serviceScope.cancel()
         mainScope.cancel()
         super.onDestroy()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun startLiveMetadataObserver() {
+        serviceScope.launch {
+            @Suppress("OPT_IN_USAGE")
+            activeQueueIds.flatMapLatest { ids ->
+                    if (ids.isEmpty()) flowOf(emptyMap())
+                    else musicRepository.observeSongsByIds(ids)
+                }
+                .collect { songsById ->
+                    if (songsById.isEmpty()) return@collect
+                    withContext(Dispatchers.Main.immediate) {
+                        applyLiveMetadataUpdates(songsById)
+                    }
+                }
+        }
+    }
+
+    private fun publishActiveQueueIds() {
+        val ids = (0 until player.mediaItemCount).mapNotNull { index ->
+            player.getMediaItemAt(index).mediaId.takeIf {
+                it.isNotBlank() && !it.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX)
+            }
+        }.distinct()
+        if (activeQueueIds.value != ids) {
+            activeQueueIds.value = ids
+        }
+    }
+
+    private fun applyLiveMetadataUpdates(songsById: Map<String, Song>) {
+        applyLiveMetadataUpdatesToPlayer(player, songsById)
     }
 
     private fun startTracking(metadata: MediaMetadata?, mediaId: String?) {
@@ -554,16 +681,168 @@ class MusicService : MediaSessionService() {
         job.start()
     }
 
+    private data class LivePlaybackSnapshot(
+        val queueIds: List<String>,
+        val currentIndex: Int,
+        val currentSongId: String,
+        val positionMs: Long,
+        val shuffleEnabled: Boolean,
+        val repeatMode: Int
+    )
+
+    private fun capturePlaybackSnapshotOnMain(): LivePlaybackSnapshot? {
+        if (isRestoringSession || player.mediaItemCount == 0) return null
+        val currentItem = player.currentMediaItem ?: return null
+        val currentId = currentItem.mediaId
+        if (currentId.isBlank() || currentId.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX)) return null
+
+        val rawCurrentIndex = player.currentMediaItemIndex
+        val filteredIds = ArrayList<String>(player.mediaItemCount)
+        var filteredCurrentIndex = 0
+        for (i in 0 until player.mediaItemCount) {
+            val id = player.getMediaItemAt(i).mediaId
+            if (id.isNotBlank() && !id.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX)) {
+                if (i == rawCurrentIndex) filteredCurrentIndex = filteredIds.size
+                filteredIds += id
+            }
+        }
+        if (filteredIds.isEmpty()) return null
+        val bounded = boundPersistedQueue(filteredIds, filteredCurrentIndex)
+        val effectiveSongId = bounded.currentSongId ?: return null
+        val streamOffset = currentItem.mediaMetadata.streamOffsetMsOrZero()
+        val positionMs = (player.currentPosition + streamOffset).coerceAtLeast(0L)
+        return LivePlaybackSnapshot(
+            queueIds = bounded.queueIds,
+            currentIndex = bounded.currentIndex,
+            currentSongId = effectiveSongId,
+            positionMs = positionMs,
+            shuffleEnabled = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode
+        )
+    }
+
+    private suspend fun saveCapturedSnapshot(snapshot: LivePlaybackSnapshot) {
+        preferencesRepository.setPlaybackSnapshot(
+            queueIds = snapshot.queueIds,
+            currentIndex = snapshot.currentIndex,
+            currentSongId = snapshot.currentSongId,
+            positionMs = snapshot.positionMs,
+            shuffleEnabled = snapshot.shuffleEnabled,
+            repeatMode = snapshot.repeatMode
+        )
+    }
+
+    private fun persistPlaybackSnapshotAsync() {
+        val snapshot = capturePlaybackSnapshotOnMain() ?: return
+        serviceScope.launch {
+            saveCapturedSnapshot(snapshot)
+        }
+    }
+
+    private fun restoreLastSession() {
+        serviceScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val savedQueueIds = prefs.lastPlayedQueueIds
+            val lastId = prefs.lastPlayedSongId
+            val requestedIds = (savedQueueIds + listOfNotNull(lastId)).distinct()
+            if (requestedIds.isEmpty()) return@launch
+
+            val songsById = musicRepository.getSongsByIds(requestedIds).toMutableMap()
+            val missingIds = requestedIds.filter { it !in songsById }
+            val legacyByProviderRemoteId = if (missingIds.isNotEmpty()) {
+                // Preferences may still contain pre-namespacing song IDs after a database migration.
+                val allSongs = musicRepository.observeAllSongs().first()
+                allSongs.forEach { song -> songsById.putIfAbsent(song.id, song) }
+                missingIds.mapNotNull { id ->
+                    allSongs.singleOrNull { it.providerRemoteId == id }?.let { id to it }
+                }.toMap()
+            } else {
+                emptyMap()
+            }
+
+            val plan = buildRestoredQueuePlan(
+                savedQueueIds = savedQueueIds,
+                savedCurrentIndex = prefs.lastPlayedQueueIndex,
+                lastPlayedSongId = lastId,
+                lastPlayedPositionMs = prefs.lastPlayedPositionMs,
+                songsById = songsById,
+                legacySongsByProviderRemoteId = legacyByProviderRemoteId
+            ) ?: return@launch
+
+            val targetSong = plan.songs[plan.startIndex]
+            val targetUri = musicRepository.resolvePlaybackUris(listOf(targetSong))[targetSong.id]
+                ?: targetSong.uriString
+            val targetItem = targetSong.copy(uriString = targetUri).toMediaItem()
+
+            var startedRestore = false
+            withContext(Dispatchers.Main.immediate) {
+                if (player.mediaItemCount == 0) {
+                    isRestoringSession = true
+                    startedRestore = true
+                    player.shuffleModeEnabled = prefs.lastPlayedShuffleEnabled
+                    player.repeatMode = prefs.lastPlayedRepeatMode
+                    player.setMediaItem(targetItem, plan.positionMs)
+                    player.prepare()
+                }
+            }
+            if (!startedRestore) return@launch
+
+            try {
+                if (plan.songs.size > 1) {
+                    val prioritizedSurrounding = plan.songs.mapIndexedNotNull { index, song ->
+                        if (index == plan.startIndex) null else index to song
+                    }.sortedBy { (index, _) -> kotlin.math.abs(index - plan.startIndex) }
+                        .map { it.second }
+                    val resolvedUris = musicRepository.resolvePlaybackUris(prioritizedSurrounding)
+                    val allItems = withContext(Dispatchers.Default) {
+                        plan.songs.mapIndexed { index, song ->
+                            if (index == plan.startIndex) {
+                                targetItem
+                            } else {
+                                val uri = resolvedUris[song.id] ?: song.uriString
+                                song.copy(uriString = uri).toMediaItem()
+                            }
+                        }
+                    }
+                    val itemsBefore = allItems.subList(0, plan.startIndex)
+                    val itemsAfter = allItems.subList(plan.startIndex + 1, allItems.size)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (player.mediaItemCount == 1 && player.currentMediaItem?.mediaId == targetItem.mediaId) {
+                            if (itemsBefore.isNotEmpty()) player.addMediaItems(0, itemsBefore)
+                            if (itemsAfter.isNotEmpty()) player.addMediaItems(itemsAfter)
+                        }
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.Main.immediate) {
+                    isRestoringSession = false
+                }
+            }
+
+            val normalizedIds = plan.songs.map { it.id }
+            if (normalizedIds != savedQueueIds || targetSong.id != lastId) {
+                preferencesRepository.setPlaybackSnapshot(
+                    queueIds = normalizedIds,
+                    currentIndex = plan.startIndex,
+                    currentSongId = targetSong.id,
+                    positionMs = plan.positionMs,
+                    shuffleEnabled = prefs.lastPlayedShuffleEnabled,
+                    repeatMode = prefs.lastPlayedRepeatMode
+                )
+            }
+        }
+    }
+
     private fun startSavePositionTicker() {
         savePositionJob?.cancel()
         savePositionJob = serviceScope.launch {
             while (isActive) {
                 delay(5000)
-                val (currentId, pos) = withContext(Dispatchers.Main) {
-                    player.currentMediaItem?.mediaId to player.currentPosition
+                val snapshot = withContext(Dispatchers.Main.immediate) {
+                    capturePlaybackSnapshotOnMain()
                 }
-                if (currentId != null && !currentId.startsWith(EXTERNAL_AUDIO_MEDIA_ID_PREFIX)) {
-                    preferencesRepository.setLastPlayed(currentId, pos)
+                if (snapshot != null) {
+                    saveCapturedSnapshot(snapshot)
                 }
             }
         }
@@ -617,4 +896,16 @@ class MusicService : MediaSessionService() {
         fadeTickerJob = null
         player.volume = 1f
     }
+}
+
+internal fun applyLiveMetadataUpdatesToPlayer(player: Player, songsById: Map<String, Song>): Int {
+    var updatedCount = 0
+    for (index in 0 until player.mediaItemCount) {
+        val existing = player.getMediaItemAt(index)
+        val updatedSong = songsById[existing.mediaId] ?: continue
+        if (existing.hasEquivalentSongMetadata(updatedSong)) continue
+        player.replaceMediaItem(index, existing.withUpdatedSongMetadata(updatedSong))
+        updatedCount++
+    }
+    return updatedCount
 }

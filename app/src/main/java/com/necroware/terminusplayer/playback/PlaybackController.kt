@@ -30,6 +30,8 @@ import com.necroware.terminusplayer.util.withStreamUriAndOffset
 import com.necroware.terminusplayer.util.toMediaItem
 import com.necroware.terminusplayer.util.EXTERNAL_AUDIO_MEDIA_ID_PREFIX
 import com.necroware.terminusplayer.data.model.Song
+import com.necroware.terminusplayer.data.model.isSongPlayableOffline
+import com.necroware.terminusplayer.data.network.SystemNetworkState
 import com.necroware.terminusplayer.data.repository.MusicRepository
 import com.necroware.terminusplayer.data.prefs.UserPreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -40,8 +42,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import androidx.media3.common.C
 import javax.inject.Inject
@@ -106,7 +111,8 @@ data class NowPlayingState(
 class PlaybackController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val musicRepository: MusicRepository,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val systemNetworkState: SystemNetworkState
 ) {
 
     private var controller: MediaController? = null
@@ -116,11 +122,24 @@ class PlaybackController @Inject constructor(
     private var queueResolutionJob: Job? = null
     private val queueRequestGeneration = AtomicLong(0L)
     private var seekResolutionJob: Job? = null
+    private var fullQueueSongs: List<Song>? = null
+    private var isQueueFilteredOffline: Boolean = false
+
+    init {
+        playbackScope.launch {
+            systemNetworkState.isOnline.collect { online ->
+                if (online && isQueueFilteredOffline) {
+                    restoreFullQueueOnNetworkAvailable()
+                }
+            }
+        }
+    }
 
     // Where the current item sits in the timeline, used to tell which way the next track change went.
     // Moves with queue edits around the same item, and to a new item only on a real transition.
     private var anchorIndex = C.INDEX_UNSET
     private var anchorMediaId: String? = null
+    private var lastObservedSessionErrorSeq = 0L
 
     private val controllerListener = object : MediaController.Listener {
         override fun onDisconnected(controller: MediaController) {
@@ -138,21 +157,42 @@ class PlaybackController @Inject constructor(
         }
 
         override fun onExtrasChanged(controller: MediaController, extras: android.os.Bundle) {
-            val sessionId = extras.getInt("audio_session_id", -1)
-            val eqStatus = extras.getString("eq_status_label")
-            val presetName = extras.getString("eq_preset_name")
-            val outputDevice = extras.getString("audio_output_device")
+            val sessionId = extras.getInt(EXTRA_AUDIO_SESSION_ID, -1)
+            val eqStatus = extras.getString(EXTRA_EQ_STATUS_LABEL)
+            val presetName = extras.getString(EXTRA_EQ_PRESET_NAME)
+            val outputDevice = extras.getString(EXTRA_AUDIO_OUTPUT_DEVICE)
+            val errSeq = extras.getLong(EXTRA_PLAYBACK_ERROR_SEQ, 0L)
+            val errMessage = extras.getString(EXTRA_PLAYBACK_ERROR_MESSAGE)
+            val errMediaId = extras.getString(EXTRA_PLAYBACK_ERROR_MEDIA_ID)
+
+            val hasNewError = errSeq > lastObservedSessionErrorSeq && !errMessage.isNullOrBlank()
+            if (hasNewError) {
+                lastObservedSessionErrorSeq = errSeq
+                _playbackErrors.tryEmit(
+                    PlaybackErrorEvent(
+                        sequence = errSeq,
+                        mediaId = errMediaId,
+                        message = errMessage!!,
+                        recoveredBySkip = controller.mediaItemCount > 1
+                    )
+                )
+            }
+
             _state.value = _state.value.copy(
                 audioSessionId = if (sessionId > 0) sessionId else _state.value.audioSessionId,
                 eqStatusLabel = eqStatus ?: _state.value.eqStatusLabel,
                 eqPresetName = presetName ?: _state.value.eqPresetName,
-                audioOutputDeviceName = outputDevice ?: _state.value.audioOutputDeviceName
+                audioOutputDeviceName = outputDevice ?: _state.value.audioOutputDeviceName,
+                connectionError = if (hasNewError) errMessage else _state.value.connectionError
             )
         }
     }
 
     private val _state = MutableStateFlow(NowPlayingState())
     val state: StateFlow<NowPlayingState> = _state
+
+    private val _playbackErrors = MutableSharedFlow<PlaybackErrorEvent>(extraBufferCapacity = 16)
+    val playbackErrors: SharedFlow<PlaybackErrorEvent> = _playbackErrors.asSharedFlow()
 
     private val _queueVersion = MutableStateFlow(0)
 
@@ -164,9 +204,14 @@ class PlaybackController @Inject constructor(
 
     private val listener = object : Player.Listener {
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            // Queue error recovery is owned exclusively by MusicService; PlaybackController only
+            // surfaces error notifications so two listeners never double-remove items from the queue.
+            val c = controller
+            val isSingleItemStop = (c?.mediaItemCount ?: 0) <= 1
+            val message = error.message?.takeIf { it.isNotBlank() } ?: "Unable to play this audio file"
             _state.value = _state.value.copy(
-                isPlaying = false,
-                connectionError = error.message ?: "Unable to play this audio file"
+                isPlaying = if (isSingleItemStop) false else _state.value.isPlaying,
+                connectionError = message
             )
         }
 
@@ -183,13 +228,18 @@ class PlaybackController @Inject constructor(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             controller?.let { c ->
-                val direction = if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
-                    TRACK_CHANGE_FORWARD
-                } else {
-                    c.currentTimeline.trackChangeDirection(anchorIndex, c.currentMediaItemIndex, c.repeatMode, c.shuffleModeEnabled)
+                val sameTrackRefresh = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                    mediaItem?.mediaId != null &&
+                    mediaItem.mediaId == anchorMediaId
+                if (!sameTrackRefresh) {
+                    val direction = if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                        TRACK_CHANGE_FORWARD
+                    } else {
+                        c.currentTimeline.trackChangeDirection(anchorIndex, c.currentMediaItemIndex, c.repeatMode, c.shuffleModeEnabled)
+                    }
+                    _state.value = _state.value.copy(transitionDirection = direction)
+                    updateAnchor(c)
                 }
-                _state.value = _state.value.copy(transitionDirection = direction)
-                updateAnchor(c)
             }
             updateFromController()
         }
@@ -227,6 +277,13 @@ class PlaybackController @Inject constructor(
                 channelCount = format?.channelCount ?: 2
             )
         }
+    }
+
+    internal val playerListenerForTest: Player.Listener get() = listener
+    internal val controllerListenerForTest: MediaController.Listener get() = controllerListener
+
+    internal fun attachTestController(mc: MediaController?) {
+        controller = mc
     }
 
     fun connect(onReady: () -> Unit = {}) {
@@ -295,16 +352,49 @@ class PlaybackController @Inject constructor(
     fun playSongs(items: List<MediaItem>, startIndex: Int) {
         val generation = queueRequestGeneration.incrementAndGet()
         _state.value = _state.value.copy(connectionError = null)
+        fullQueueSongs = null
+        isQueueFilteredOffline = false
         playSongsWithItems({ items }, startIndex, generation = generation)
     }
 
     fun playSongsFromSongs(songs: List<Song>, startIndex: Int, onQueueStarted: () -> Unit = {}) {
         val generation = queueRequestGeneration.incrementAndGet()
         _state.value = _state.value.copy(connectionError = null)
+
+        val isOnline = systemNetworkState.isCurrentlyOnline()
+        val effectiveSongs: List<Song>
+        val effectiveStartIndex: Int
+
+        if (!isOnline) {
+            val playableSongs = songs.filter(::isSongPlayableOffline)
+            if (playableSongs.isNotEmpty()) {
+                fullQueueSongs = songs
+                isQueueFilteredOffline = playableSongs.size < songs.size
+                val selectedSong = songs.getOrNull(startIndex)
+                effectiveSongs = playableSongs
+                effectiveStartIndex = if (selectedSong != null) {
+                    val matchingIndex = playableSongs.indexOfFirst { it.id == selectedSong.id }
+                    if (matchingIndex >= 0) matchingIndex else 0
+                } else {
+                    0
+                }
+            } else {
+                fullQueueSongs = null
+                isQueueFilteredOffline = false
+                effectiveSongs = songs
+                effectiveStartIndex = startIndex
+            }
+        } else {
+            fullQueueSongs = null
+            isQueueFilteredOffline = false
+            effectiveSongs = songs
+            effectiveStartIndex = startIndex
+        }
+
         playSongsWithItems(
-            itemsProvider = { withContext(Dispatchers.Default) { songs.map { it.toMediaItem() } } },
-            startIndex = startIndex,
-            songsForResolution = songs,
+            itemsProvider = { withContext(Dispatchers.Default) { effectiveSongs.map { it.toMediaItem() } } },
+            startIndex = effectiveStartIndex,
+            songsForResolution = effectiveSongs,
             generation = generation,
             onQueueStarted = onQueueStarted
         )
@@ -514,6 +604,8 @@ class PlaybackController @Inject constructor(
     }
 
     fun stopPlayback() {
+        fullQueueSongs = null
+        isQueueFilteredOffline = false
         controller?.apply {
             stop()
             clearMediaItems()
@@ -639,6 +731,18 @@ class PlaybackController @Inject constructor(
         val c = controller ?: return
         val metadata = c.mediaMetadata
         val itemMetadata = c.currentMediaItem?.mediaMetadata
+        val isSongItem = itemMetadata?.providerIdOrNull() != null
+        val effectiveTitle = (if (isSongItem) itemMetadata?.title else null)?.toString()?.takeIf { it.isNotBlank() }
+            ?: metadata.title?.toString().orEmpty()
+        val effectiveArtist = (if (isSongItem) itemMetadata?.artist else null)?.toString()
+            ?: metadata.artist?.toString().orEmpty()
+        val effectiveAlbum = (if (isSongItem) itemMetadata?.albumTitle else null)?.toString()
+            ?: metadata.albumTitle?.toString().orEmpty()
+        val effectiveArtworkUri = if (isSongItem) {
+            itemMetadata?.artworkUri?.toString()
+        } else {
+            metadata.artworkUri?.toString()
+        }
         val actualDurationMs = c.duration
         val streamOffsetMs = itemMetadata?.streamOffsetMsOrZero() ?: 0L
         val knownDurationMs = itemMetadata?.durationMs
@@ -647,11 +751,11 @@ class PlaybackController @Inject constructor(
         val neighbours = c.currentTimeline.neighbourIndices(c.currentMediaItemIndex, c.repeatMode, c.shuffleModeEnabled)
         _state.value = _state.value.copy(
             mediaId = c.currentMediaItem?.mediaId,
-            title = metadata.title?.toString().orEmpty(),
-            artist = metadata.artist?.toString().orEmpty(),
-            album = metadata.albumTitle?.toString().orEmpty(),
+            title = effectiveTitle,
+            artist = effectiveArtist,
+            album = effectiveAlbum,
             albumId = metadata.albumIdOrNull() ?: "",
-            artworkUri = metadata.artworkUri?.toString(),
+            artworkUri = effectiveArtworkUri,
             sizeBytes = metadata.sizeBytesOrZero(),
             durationMs = when {
                 actualDurationMs > 0L && (knownDurationMs <= 0L || (knownDurationMs < 36_000L && actualDurationMs > 36_000L)) -> actualDurationMs + streamOffsetMs
@@ -764,6 +868,65 @@ class PlaybackController @Inject constructor(
         val c = controller ?: return
         if (index !in 0 until c.mediaItemCount) return
         c.seekTo(index, 0L)
+    }
+
+    /**
+     * When Wi-Fi/network connectivity returns, restore any missing server/online tracks
+     * back into the active queue in their proper order without interrupting playback.
+     */
+    private fun restoreFullQueueOnNetworkAvailable() {
+        val fullSongs = fullQueueSongs ?: return
+        val activeController = controller ?: return
+        if (!isQueueFilteredOffline) return
+
+        playbackScope.launch {
+            try {
+                val fullItems = withContext(Dispatchers.Default) { fullSongs.map { it.toMediaItem() } }
+                val resolvedUris = musicRepository.resolvePlaybackUris(fullSongs)
+                val fullResolvedItems = fullItems.map { item ->
+                    resolvedUris[item.mediaId]?.let { item.buildUpon().setUri(Uri.parse(it)).build() } ?: item
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    val currentC = controller ?: return@withContext
+                    if (currentC !== activeController) return@withContext
+                    val currentItem = currentC.currentMediaItem ?: return@withContext
+                    val currentSongId = currentItem.mediaId
+
+                    val fullTargetIndex = fullSongs.indexOfFirst { it.id == currentSongId }
+                    if (fullTargetIndex < 0) return@withContext
+
+                    // Replace the pruned items around the current song with the full playlist
+                    val itemsBefore = fullResolvedItems.subList(0, fullTargetIndex)
+                    val itemsAfter = fullResolvedItems.subList(fullTargetIndex + 1, fullResolvedItems.size)
+
+                    val currentIndex = currentC.currentMediaItemIndex
+                    if (currentIndex < 0) return@withContext
+
+                    // Remove items before and after current
+                    if (currentC.mediaItemCount > currentIndex + 1) {
+                        currentC.removeMediaItems(currentIndex + 1, currentC.mediaItemCount)
+                    }
+                    if (currentIndex > 0) {
+                        currentC.removeMediaItems(0, currentIndex)
+                    }
+
+                    // Add full items back in their original order
+                    if (itemsBefore.isNotEmpty()) {
+                        currentC.addMediaItems(0, itemsBefore)
+                    }
+                    if (itemsAfter.isNotEmpty()) {
+                        currentC.addMediaItems(itemsAfter)
+                    }
+
+                    isQueueFilteredOffline = false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-fatal, queue remains as is
+            }
+        }
     }
 
     private fun updateAnchor(c: MediaController) {

@@ -14,9 +14,9 @@ internal data class FinishedPlay(
 internal class ActivePlayTracker {
     private data class CurrentPlay(
         val songId: String,
-        val artist: String,
-        val album: String,
-        val albumId: String,
+        var artist: String,
+        var album: String,
+        var albumId: String,
         val durationMs: Long,
         var startedAtEpochMs: Long,
         var activeStartedAtElapsedMs: Long?,
@@ -24,6 +24,16 @@ internal class ActivePlayTracker {
     )
 
     private var current: CurrentPlay? = null
+
+    fun isTracking(songId: String?): Boolean = songId != null && current?.songId == songId
+
+    fun updateMetadata(songId: String?, artist: String, album: String, albumId: String) {
+        val play = current ?: return
+        if (songId == null || play.songId != songId) return
+        play.artist = artist
+        play.album = album
+        play.albumId = albumId
+    }
 
     fun start(
         songId: String?,
