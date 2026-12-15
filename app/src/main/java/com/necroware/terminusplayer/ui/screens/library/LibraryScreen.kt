@@ -91,6 +91,7 @@ import com.necroware.terminusplayer.data.model.Artist
 import com.necroware.terminusplayer.data.prefs.LibrarySortOrder
 import com.necroware.terminusplayer.data.prefs.SortDirection
 import com.necroware.terminusplayer.data.prefs.SortField
+import com.necroware.terminusplayer.ui.components.AddToPlaylistDialog
 import com.necroware.terminusplayer.ui.components.SongArt
 import com.necroware.terminusplayer.ui.components.SongSourceIcons
 import com.necroware.terminusplayer.ui.components.SongTransferActionIcon
@@ -827,94 +828,28 @@ fun LibraryScreen(
     }
 
     if (showBulkPlaylistDialog) {
-        Dialog(onDismissRequest = { showBulkPlaylistDialog = false }) {
-            Box(Modifier.fillMaxWidth(0.9f).background(MaterialTheme.colorScheme.background)) {
-                TerminalBorder(Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text("ADD ${selectedSongs.size} SONGS TO PLAYLIST", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                        
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(200.dp)) {
-                            items(playlists, key = { it.id }, contentType = { "playlist_picker_item" }) { playlist ->
-                                TerminalActionText(
-                                    "[ ${playlist.name} ]",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        viewModel.addSongsToPlaylist(playlist.id, selectedSongs.map { it.id })
-                                        showBulkPlaylistDialog = false
-                                        selectedSongs = emptySet()
-                                    }.padding(vertical = 8.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.End,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            TerminalActionText(
-                                "[ CANCEL ]",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable { showBulkPlaylistDialog = false }.padding(8.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        AddToPlaylistDialog(
+            playlists = playlists,
+            onSelectPlaylist = { playlist ->
+                viewModel.addSongsToPlaylist(playlist.id, selectedSongs.map { it.id })
+                showBulkPlaylistDialog = false
+                selectedSongs = emptySet()
+            },
+            onDismiss = { showBulkPlaylistDialog = false },
+            title = "ADD ${selectedSongs.size} SONGS TO PLAYLIST"
+        )
     }
 
     playlistSong?.let { song ->
-        Dialog(onDismissRequest = { playlistSong = null }) {
-            Box(Modifier.fillMaxWidth(0.9f).background(MaterialTheme.colorScheme.background)) {
-                TerminalBorder(Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "ADD TO PLAYLIST",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = song.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (playlists.isEmpty()) {
-                            Text("Create a playlist first.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.height(240.dp)
-                            ) {
-                                items(playlists, key = { it.id }, contentType = { "batch_playlist_picker_item" }) { playlist ->
-                                    TerminalActionText(
-                                        text = "[ ${playlist.name} ]",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth().clickable {
-                                            viewModel.addSongToPlaylist(playlist.id, song.id)
-                                            playlistSong = null
-                                        }.padding(vertical = 10.dp)
-                                    )
-                                }
-                            }
-                        }
-                        TerminalActionText(
-                            text = "[ CANCEL ]",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End).clickable { playlistSong = null }.padding(8.dp)
-                        )
-                    }
-                }
-            }
-        }
+        AddToPlaylistDialog(
+            playlists = playlists,
+            onSelectPlaylist = { playlist ->
+                viewModel.addSongToPlaylist(playlist.id, song.id)
+                playlistSong = null
+            },
+            onDismiss = { playlistSong = null },
+            subtitle = song.title
+        )
     }
 }
 

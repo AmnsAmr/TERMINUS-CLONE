@@ -5,12 +5,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.window.DialogProperties
 import com.necroware.terminusplayer.ui.components.TerminalButton
 import com.necroware.terminusplayer.ui.components.TerminalButtonVariant
+import com.necroware.terminusplayer.ui.components.AddToPlaylistDialog
 import com.necroware.terminusplayer.ui.components.PlaylistArt
 import com.necroware.terminusplayer.ui.components.TerminalActionText
 import com.necroware.terminusplayer.ui.components.rememberSmoothFlingBehavior
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -71,11 +71,13 @@ import com.necroware.terminusplayer.ui.components.toggleSelection
 import com.necroware.terminusplayer.ui.components.PlaylistSelectionActionBar
 import com.necroware.terminusplayer.ui.components.PlaylistSelectionControls
 import com.necroware.terminusplayer.ui.components.TerminalSearchBar
+import com.necroware.terminusplayer.ui.navigation.MotionEasing
 
 @Composable
 fun PlaylistDetailScreen(
     onBack: () -> Unit,
     onOpenPlayer: (() -> Unit)? = null,
+    transitionDurationMs: Int = 350,
     viewModel: PlaylistDetailViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -111,6 +113,8 @@ fun PlaylistDetailScreen(
 
     val originArt = remember { PlaylistMotionState.originArtBounds }
     val originTitle = remember { PlaylistMotionState.originTitleBounds }
+    val hasOrigin = originArt != null || originTitle != null
+    val animateMorph = hasOrigin && transitionDurationMs > 0
 
     DisposableEffect(Unit) {
         onDispose {
@@ -118,14 +122,34 @@ fun PlaylistDetailScreen(
         }
     }
 
-    val transitionAnim = remember { Animatable(if (originArt != null || originTitle != null) 0f else 1f) }
+    val transitionAnim = remember { Animatable(if (animateMorph) 0f else 1f) }
+    var isExiting by remember { mutableStateOf(false) }
+    val triggerBack: () -> Unit = {
+        if (!isExiting) {
+            if (animateMorph) isExiting = true else onBack()
+        }
+    }
+
+    BackHandler(enabled = !isSearchOpen && animateMorph && !isExiting) {
+        isExiting = true
+    }
 
     LaunchedEffect(Unit) {
-        if (originArt != null || originTitle != null) {
+        if (animateMorph) {
             transitionAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = transitionDurationMs, easing = MotionEasing.IosDecelerate)
             )
+        }
+    }
+
+    LaunchedEffect(isExiting) {
+        if (isExiting) {
+            transitionAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = transitionDurationMs, easing = MotionEasing.IosDecelerate)
+            )
+            onBack()
         }
     }
 
@@ -186,7 +210,10 @@ fun PlaylistDetailScreen(
                 text = "︿",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 20.dp).clickable { onBack() }
+                modifier = Modifier
+                    .padding(top = 20.dp)
+                    .graphicsLayer { alpha = transitionAnim.value }
+                    .clickable { triggerBack() }
             )
         }
 
@@ -256,7 +283,9 @@ fun PlaylistDetailScreen(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .graphicsLayer { alpha = transitionAnim.value }
                     )
                     if (!state.isOnline) {
                         val localCount = activeSongList.count { it.providerId == "local" || !it.downloadedUri.isNullOrBlank() }
@@ -264,7 +293,9 @@ fun PlaylistDetailScreen(
                             text = if (localCount > 0) "[ OFFLINE · $localCount LOCAL TRACKS AVAILABLE ]" else "[ OFFLINE · NO LOCAL TRACKS FOUND ]",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(top = 2.dp)
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .graphicsLayer { alpha = transitionAnim.value }
                         )
                     }
                 }
@@ -492,35 +523,16 @@ fun PlaylistDetailScreen(
 
     playlistSong?.let { song ->
         val availablePlaylists = playlists.filter { it.id != state.currentPlaylistId }
-        Dialog(onDismissRequest = { playlistSong = null }) {
-            Box(Modifier.background(MaterialTheme.colorScheme.background)) {
-                TerminalBorder(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("ADD TO PLAYLIST", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                        if (availablePlaylists.isEmpty()) {
-                            Text("No other playlists are available.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.height(240.dp)) {
-                                items(availablePlaylists, key = { it.id }, contentType = { "available_playlist" }) { playlist ->
-                                    TerminalActionText(
-                                        "[ ${playlist.name} ]",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth().clickable {
-                                            viewModel.addSongToPlaylist(playlist.id, song.id)
-                                            playlistSong = null
-                                        }.padding(vertical = 10.dp)
-                                    )
-                                }
-                            }
-                        }
-                        TerminalActionText("[ CANCEL ]", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End).clickable { playlistSong = null }.padding(8.dp))
-                    }
-                }
-            }
-        }
+        AddToPlaylistDialog(
+            playlists = availablePlaylists,
+            onSelectPlaylist = { playlist ->
+                viewModel.addSongToPlaylist(playlist.id, song.id)
+                playlistSong = null
+            },
+            onDismiss = { playlistSong = null },
+            subtitle = song.title,
+            emptyMessage = "No other playlists are available."
+        )
     }
 
     if (showBulkActions) {
@@ -654,60 +666,17 @@ fun PlaylistDetailScreen(
 
     if (showBulkPlaylistPicker) {
         val availablePlaylists = playlists.filter { it.id != state.currentPlaylistId }
-        Dialog(
-            onDismissRequest = { showBulkPlaylistPicker = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .background(MaterialTheme.colorScheme.background)
-            ) {
-                TerminalBorder(Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            "ADD ${selectedIds.size} TRACKS TO PLAYLIST",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (availablePlaylists.isEmpty()) {
-                            Text(
-                                "No other playlists are available.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.height(240.dp)
-                            ) {
-                                items(availablePlaylists, key = { it.id }, contentType = { "available_playlist" }) { playlist ->
-                                    TerminalButton(
-                                        text = playlist.name,
-                                        onClick = {
-                                            viewModel.addSongsToPlaylist(playlist.id, sortedSongs.filter { it.id in selectedIds }.map { it.id })
-                                            selectedSongIds = emptySet()
-                                            showBulkPlaylistPicker = false
-                                        },
-                                        variant = TerminalButtonVariant.SECONDARY,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                        TerminalButton(
-                            text = "CANCEL",
-                            onClick = { showBulkPlaylistPicker = false },
-                            variant = TerminalButtonVariant.SECONDARY,
-                            modifier = Modifier.align(Alignment.End)
-                        )
-                    }
-                }
-            }
-        }
+        AddToPlaylistDialog(
+            playlists = availablePlaylists,
+            onSelectPlaylist = { playlist ->
+                viewModel.addSongsToPlaylist(playlist.id, sortedSongs.filter { it.id in selectedIds }.map { it.id })
+                selectedSongIds = emptySet()
+                showBulkPlaylistPicker = false
+            },
+            onDismiss = { showBulkPlaylistPicker = false },
+            title = "ADD ${selectedIds.size} TRACKS TO PLAYLIST",
+            emptyMessage = "No other playlists are available."
+        )
     }
 
     if (showDownloadPrompt) {

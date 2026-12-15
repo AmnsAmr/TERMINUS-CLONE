@@ -198,6 +198,7 @@ data class UserPreferences(
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
+    val serverIsAdmin: Boolean = false,
     val excludedFolders: Set<String> = emptySet(),
     val hasSetupDefaultExcludes: Boolean = false,
     val maxBitRate: Int? = null,

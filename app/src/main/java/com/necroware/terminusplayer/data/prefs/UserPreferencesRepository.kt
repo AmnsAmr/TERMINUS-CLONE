@@ -73,6 +73,7 @@ private object Keys {
     val SERVER_URL = stringPreferencesKey("server_url")
     val USERNAME = stringPreferencesKey("username")
     val PASSWORD = stringPreferencesKey("password")
+    val SERVER_IS_ADMIN = booleanPreferencesKey("server_is_admin")
     val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
     val HAS_SETUP_DEFAULT_EXCLUDES = booleanPreferencesKey("has_setup_default_excludes")
     val MAX_BIT_RATE = intPreferencesKey("max_bit_rate")
@@ -598,6 +599,7 @@ class UserPreferencesRepository @Inject constructor(
             serverUrl = this[Keys.SERVER_URL] ?: "",
             username = this[Keys.USERNAME] ?: "",
             password = this[Keys.PASSWORD] ?: "",
+            serverIsAdmin = this[Keys.SERVER_IS_ADMIN] ?: false,
             excludedFolders = this[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
             hasSetupDefaultExcludes = this[Keys.HAS_SETUP_DEFAULT_EXCLUDES] ?: false,
             maxBitRate = maxBitRate,
@@ -613,16 +615,24 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setNavidromeSettings(serverUrl: String, username: String, password: String) {
         val currentConfig = awaitServerConnectionConfig()
+        val accountChanged = currentConfig.serverUrl != serverUrl || currentConfig.username != username
         dataStore.edit {
             it[Keys.SERVER_URL] = serverUrl
             it[Keys.USERNAME] = username
             it[Keys.PASSWORD] = password
+            if (accountChanged) {
+                it[Keys.SERVER_IS_ADMIN] = false
+            }
         }
         _serverConnectionConfig.value = currentConfig.copy(
             serverUrl = serverUrl,
             username = username,
             password = password
         )
+    }
+
+    suspend fun setServerIsAdmin(isAdmin: Boolean) {
+        dataStore.edit { it[Keys.SERVER_IS_ADMIN] = isAdmin }
     }
 
     suspend fun setExcludedFolders(folders: Set<String>) {

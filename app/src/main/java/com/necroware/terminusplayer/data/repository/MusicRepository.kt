@@ -1992,6 +1992,9 @@ class MusicRepository @Inject constructor(
             }
         }
 
+    fun observePlaylistIdsForSong(songId: String): Flow<Set<String>> =
+        playlistDao.observePlaylistIdsForSong(songId).map { it.toSet() }
+
     /** Fetches the live playlist from the Navidrome server for side-by-side comparison without mutating local state. */
     suspend fun getServerPlaylistSongs(playlistId: String): List<Song> = withContext(Dispatchers.IO) {
         val serverId = if (playlistId.startsWith(SERVER_PLAYLIST_PREFIX)) {
@@ -2188,20 +2191,38 @@ class MusicRepository @Inject constructor(
             .joinToString("") { "%02x".format(it) }
 
     suspend fun initAccountInfoFromPreferences() {
-        if (_playlistAccountInfo.value.username.isBlank()) {
-            val config = preferencesRepository.awaitServerConnectionConfig()
-            if (config.username.isNotBlank()) {
-                _playlistAccountInfo.value = _playlistAccountInfo.value.copy(username = config.username)
-            }
+        val prefs = preferencesRepository.preferences.first()
+        if (prefs.username.isNotBlank()) {
+            _playlistAccountInfo.value = _playlistAccountInfo.value.copy(
+                username = prefs.username,
+                isAdmin = _playlistAccountInfo.value.isAdmin || prefs.serverIsAdmin
+            )
         }
     }
 
     suspend fun refreshRemotePlaylists() = withContext(Dispatchers.IO) {
         val (user, token, salt) = subsonicCredentials()
-        _playlistAccountInfo.value = PlaylistAccountInfo(username = user)
+        _playlistAccountInfo.value = _playlistAccountInfo.value.copy(username = user)
         val response = subsonicApi.getPlaylists(user, token, salt)
         if (response.response.status != "ok") throw IOException("Could not load server playlists")
         val remotePlaylists = response.response.playlists?.items.orEmpty()
+        val remoteIds = remotePlaylists.mapTo(HashSet(remotePlaylists.size)) { it.id }
+        for (localServerPlaylist in playlistDao.getServerPlaylists()) {
+            val serverId = localServerPlaylist.serverPlaylistId ?: continue
+            if (serverId in remoteIds) continue
+            if (localServerPlaylist.syncPending && !localServerPlaylist.deletePending) {
+                if (localServerPlaylist.conflictRemoteSignature == null) {
+                    playlistDao.savePlaylistConflict(
+                        playlistId = localServerPlaylist.id,
+                        signature = PlaylistEntity.CONFLICT_SERVER_MISSING,
+                        name = localServerPlaylist.remoteSnapshotName ?: localServerPlaylist.name,
+                        songIds = "[]"
+                    )
+                }
+            } else if (localServerPlaylist.conflictRemoteSignature == null || localServerPlaylist.deletePending) {
+                playlistDao.purgeServerPlaylist(localServerPlaylist.id)
+            }
+        }
         remotePlaylists.forEach { remote ->
             val matches = playlistDao.getPlaylistsByServerId(remote.id)
             if (matches.size > 1) throw IOException("More than one local playlist is linked to Navidrome playlist ${remote.id}")
@@ -2251,6 +2272,7 @@ class MusicRepository @Inject constructor(
             val accountResponse = subsonicApi.getUser(user, user, token, salt)
             val account = accountResponse.response.user
             if (accountResponse.response.status == "ok" && account != null) {
+                preferencesRepository.setServerIsAdmin(account.adminRole)
                 _playlistAccountInfo.value = PlaylistAccountInfo(
                     username = account.username?.takeIf { it.isNotBlank() } ?: user,
                     isAdmin = account.adminRole,
@@ -2261,10 +2283,10 @@ class MusicRepository @Inject constructor(
             throw e
         } catch (_: Exception) {
             // Playlist browsing remains available if the server lacks getUser support.
-            _playlistAccountInfo.value = PlaylistAccountInfo(username = user, isLoaded = true)
+            _playlistAccountInfo.value = _playlistAccountInfo.value.copy(username = user, isLoaded = true)
         }
         if (!_playlistAccountInfo.value.isLoaded) {
-            _playlistAccountInfo.value = PlaylistAccountInfo(username = user, isLoaded = true)
+            _playlistAccountInfo.value = _playlistAccountInfo.value.copy(username = user, isLoaded = true)
         }
     }
 

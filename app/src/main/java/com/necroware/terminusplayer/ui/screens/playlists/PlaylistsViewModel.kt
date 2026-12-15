@@ -4,11 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.necroware.terminusplayer.data.model.Playlist
 import com.necroware.terminusplayer.data.model.PlaylistDownloadPlan
+import com.necroware.terminusplayer.data.network.SystemNetworkState
 import com.necroware.terminusplayer.data.repository.MusicRepository
 import com.necroware.terminusplayer.data.repository.UploadQueueManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +32,8 @@ data class PlaylistDownloadDialogState(
 @HiltViewModel
 class PlaylistsViewModel @Inject constructor(
     private val repository: MusicRepository,
-    private val uploadQueueManager: UploadQueueManager
+    private val uploadQueueManager: UploadQueueManager,
+    private val systemNetworkState: SystemNetworkState
 ) : ViewModel() {
 
     val customPlaylists: StateFlow<List<Playlist>> = repository.observeCustomPlaylists()
@@ -44,6 +49,8 @@ class PlaylistsViewModel @Inject constructor(
     private val _quickMixArt = MutableStateFlow<Map<PlaylistKind, List<String>>>(emptyMap())
     val quickMixArt = _quickMixArt.asStateFlow()
 
+    private var refreshPlaylistsJob: Job? = null
+
     init {
         viewModelScope.launch {
             try {
@@ -51,6 +58,14 @@ class PlaylistsViewModel @Inject constructor(
             } catch (_: Exception) {}
         }
         refreshRemotePlaylists()
+        viewModelScope.launch {
+            systemNetworkState.isOnline
+                .drop(1)
+                .filter { it }
+                .collect {
+                    refreshRemotePlaylists()
+                }
+        }
         loadQuickMixArt()
     }
 
@@ -70,13 +85,16 @@ class PlaylistsViewModel @Inject constructor(
         } catch (_: Exception) {}
     }
 
-    fun refreshRemotePlaylists() = viewModelScope.launch {
-        try {
-            repository.refreshRemotePlaylists()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Existing server playlists stay available from Room while offline.
+    fun refreshRemotePlaylists() {
+        refreshPlaylistsJob?.cancel()
+        refreshPlaylistsJob = viewModelScope.launch {
+            try {
+                repository.refreshRemotePlaylists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Existing server playlists stay available from Room while offline.
+            }
         }
     }
 

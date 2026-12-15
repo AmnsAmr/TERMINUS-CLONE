@@ -224,6 +224,16 @@ class PlaybackViewModel @Inject constructor(
 
     val playlists: StateFlow<List<Playlist>> = repository.observeCustomPlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedSongPlaylistIds: StateFlow<Set<String>> = combine(
+        pendingSong.map { it?.id },
+        nowPlaying.map { it.mediaId }
+    ) { pendingId, mediaId -> pendingId ?: mediaId }
+        .distinctUntilChanged()
+        .flatMapLatest { songId ->
+            if (songId == null) flowOf(emptySet()) else repository.observePlaylistIdsForSong(songId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     private val _playlistActionMessage = MutableStateFlow<String?>(null)
     val playlistActionMessage: StateFlow<String?> = _playlistActionMessage.asStateFlow()
 

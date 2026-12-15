@@ -134,16 +134,16 @@ private fun detailPopExit(motion: MotionPreference, systemAnimationsEnabled: Boo
     }
 
 private fun playlistExpandEnter(motion: MotionPreference, systemAnimationsEnabled: Boolean): EnterTransition =
-    detailEnter(motion, systemAnimationsEnabled)
+    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).fadeInOrNone()
 
 private fun playlistExpandExit(motion: MotionPreference, systemAnimationsEnabled: Boolean): ExitTransition =
-    detailExit(motion, systemAnimationsEnabled)
+    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).fadeOutOrNone()
 
 private fun playlistExpandPopEnter(motion: MotionPreference, systemAnimationsEnabled: Boolean): EnterTransition =
-    detailPopEnter(motion, systemAnimationsEnabled)
+    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).fadeInOrNone()
 
 private fun playlistExpandPopExit(motion: MotionPreference, systemAnimationsEnabled: Boolean): ExitTransition =
-    detailPopExit(motion, systemAnimationsEnabled)
+    playlistExpandTransitionSpec(motion, systemAnimationsEnabled).fadeOutOrNone()
 
 @Composable
 private fun rememberSystemAnimationsEnabled(): Boolean {
@@ -482,7 +482,11 @@ fun TerminusNavGraph(
                         onBack = { navController.popBackStack() },
                         onOpenPlayer = {
                             if (prefs.openPlayerOnPlaylistTrackSelect) openPlayer()
-                        }
+                        },
+                        transitionDurationMs = playlistExpandTransitionSpec(
+                            motionPreference,
+                            systemAnimationsEnabled
+                        ).durationMs
                     )
                 }
             }
@@ -549,7 +553,13 @@ fun TerminusNavGraph(
                     accent = playerAccent,
                     motion = motion,
                     motionPreference = motionPreference,
-                    transition = transition
+                    transition = transition,
+                    onArtistClick = { artist ->
+                        collapsePlayer()
+                        navController.navigate(Destination.ArtistDetail.createRoute(artist)) {
+                            launchSingleTop = true
+                        }
+                    }
                 )
             }
         )

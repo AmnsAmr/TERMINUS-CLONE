@@ -266,17 +266,21 @@ class PlaybackController @Inject constructor(
         }
 
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-            val format = tracks.selectedAudioFormat()
-            _state.value = _state.value.copy(
-                audioFormatLabel = format?.toAudioFormatLabel() ?: "—",
-                codecLabel = format?.toCodecLabel() ?: "—",
-                sampleRateLabel = format?.toSampleRateLabel() ?: "—",
-                isLossless = format?.isLosslessFormat() ?: false,
-                bitDepthLabel = format?.toBitDepthLabel() ?: "—",
-                bitrateKbps = format?.bitrateKbpsOrNegative() ?: -1,
-                channelCount = format?.channelCount ?: 2
-            )
+            applyTracks(tracks)
         }
+    }
+
+    private fun applyTracks(tracks: androidx.media3.common.Tracks) {
+        val format = tracks.selectedAudioFormat()
+        _state.value = _state.value.copy(
+            audioFormatLabel = format?.toAudioFormatLabel() ?: "—",
+            codecLabel = format?.toCodecLabel() ?: "—",
+            sampleRateLabel = format?.toSampleRateLabel() ?: "—",
+            isLossless = format?.isLosslessFormat() ?: false,
+            bitDepthLabel = format?.toBitDepthLabel() ?: "—",
+            bitrateKbps = format?.bitrateKbpsOrNegative() ?: -1,
+            channelCount = format?.channelCount ?: 2
+        )
     }
 
     internal val playerListenerForTest: Player.Listener get() = listener
@@ -771,6 +775,7 @@ class PlaybackController @Inject constructor(
             previous = c.neighbourAt(neighbours.previous),
             next = c.neighbourAt(neighbours.next)
         )
+        applyTracks(c.currentTracks)
         _queueVersion.value++
     }
 

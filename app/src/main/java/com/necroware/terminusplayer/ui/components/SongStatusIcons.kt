@@ -110,6 +110,33 @@ fun SongSourceIcons(
 }
 
 /**
+ * Compact source icon for playlists matching the song source glyphs (Navidrome cloud vs local device).
+ */
+@Composable
+fun PlaylistSourceIcon(
+    isRemote: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val label = if (isRemote) "Navidrome playlist" else "Local playlist"
+    Box(
+        modifier = modifier.semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        if (isRemote) {
+            ServerCloudGlyph(
+                color = MaterialTheme.colorScheme.primary,
+                size = 15.dp
+            )
+        } else {
+            LocalDeviceGlyph(
+                color = MaterialTheme.colorScheme.tertiary,
+                size = 14.dp
+            )
+        }
+    }
+}
+
+/**
  * Compact trailing transfer progress / action icon replacing wide text action badges.
  */
 @Composable

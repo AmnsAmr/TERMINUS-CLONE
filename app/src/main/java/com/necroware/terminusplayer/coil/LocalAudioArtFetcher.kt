@@ -37,7 +37,7 @@ class LocalAudioArtFetcher(
         if (bitmap != null) {
             DrawableResult(
                 drawable = BitmapDrawable(context.resources, bitmap),
-                isSampled = false,
+                isSampled = true,
                 dataSource = DataSource.DISK
             )
         } else {

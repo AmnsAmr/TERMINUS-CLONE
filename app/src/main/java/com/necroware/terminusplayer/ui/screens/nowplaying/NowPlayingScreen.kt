@@ -11,7 +11,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
@@ -49,6 +48,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.necroware.terminusplayer.ui.components.AddToPlaylistDialog
 import com.necroware.terminusplayer.ui.components.AudioMonitorCard
 import com.necroware.terminusplayer.data.prefs.MotionPreference
 import com.necroware.terminusplayer.playback.WaveformData
@@ -59,7 +59,6 @@ import com.necroware.terminusplayer.ui.components.PlaybackArt
 import com.necroware.terminusplayer.ui.components.PrefetchSwipeArt
 import com.necroware.terminusplayer.ui.components.SongArt
 import com.necroware.terminusplayer.data.model.isDisplayableArtworkUri
-import com.necroware.terminusplayer.data.repository.enrichment.MetadataEnrichmentStage
 import com.necroware.terminusplayer.ui.components.SwipeSkipPager
 import com.necroware.terminusplayer.ui.components.rememberSwipeSkipState
 import com.necroware.terminusplayer.ui.components.swipeToSkip
@@ -82,7 +81,6 @@ import kotlinx.coroutines.isActive
 
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -309,7 +307,8 @@ internal fun NowPlayingScreen(
     accent: Color,
     motion: MotionTokens,
     motionPreference: MotionPreference = MotionPreference.FULL,
-    transition: NowPlayingTransition = NowPlayingTransition.None
+    transition: NowPlayingTransition = NowPlayingTransition.None,
+    onArtistClick: (String) -> Unit = {}
 ) {
     val nowPlaying by viewModel.nowPlaying.collectAsStateWithLifecycle()
     val pendingSong by viewModel.pendingSong.collectAsStateWithLifecycle()
@@ -317,6 +316,7 @@ internal fun NowPlayingScreen(
     val positionMs by viewModel.positionMs.collectAsStateWithLifecycle()
     val isLiked by viewModel.isCurrentLiked.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val selectedSongPlaylistIds by viewModel.selectedSongPlaylistIds.collectAsStateWithLifecycle()
     val playlistActionMessage by viewModel.playlistActionMessage.collectAsStateWithLifecycle()
     val currentSongUri by viewModel.currentSongUri.collectAsStateWithLifecycle()
     val artStyle by viewModel.artStyle.collectAsStateWithLifecycle()
@@ -484,7 +484,7 @@ internal fun NowPlayingScreen(
                         if (!selectedSongIsExternal) {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TerminalActionText(
-                                    text = "[ + PLAYLIST ]",
+                                    text = "[+ PLAYLIST]",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.clickable(enabled = selectedSongId != null) {
@@ -599,7 +599,12 @@ internal fun NowPlayingScreen(
                             Text(
                                 text = track.artist,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable(
+                                    enabled = track.artist.isNotBlank() && !selectedSongIsExternal
+                                ) {
+                                    onArtistClick(track.artist)
+                                }
                             )
                         }
                         val statusText = when {
@@ -607,20 +612,7 @@ internal fun NowPlayingScreen(
                             selectedSongIsExternal -> " "
                             else -> enrichmentState.nowPlayingStatusText() ?: " "
                         }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                preparingSelection && pendingPlaybackError != null -> MaterialTheme.colorScheme.error
-                                !preparingSelection && enrichmentState.metadataStage == MetadataEnrichmentStage.ENRICHING ->
-                                    MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().height(18.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
+
 
                         PlaybackProgressSection(
                             positionMs = displayPositionMs,
@@ -911,40 +903,17 @@ internal fun NowPlayingScreen(
     }
 
     if (showPlaylistPicker) {
-        Dialog(onDismissRequest = { showPlaylistPicker = false }) {
-            Box(Modifier.widthIn(max = 380.dp).background(MaterialTheme.colorScheme.background)) {
-                TerminalBorder(Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()).padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("ADD TO PLAYLIST", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                        if (playlists.isEmpty()) {
-                            Text("Create a playlist first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            playlists.forEach { playlist ->
-                                TerminalActionText(
-                                    text = "[ ${playlist.name} · ${if (playlist.isRemote) "NAVIDROME" else "LOCAL"} ]",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        selectedSongId?.let { viewModel.addSongToPlaylist(it, playlist.id) }
-                                    }.padding(vertical = 8.dp)
-                                )
-                            }
-                        }
-                        playlistActionMessage?.let { message ->
-                            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                        TerminalActionText(
-                            "[ DONE ]",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End).clickable { showPlaylistPicker = false }.padding(8.dp)
-                        )
-                    }
-                }
-            }
-        }
+        AddToPlaylistDialog(
+            playlists = playlists,
+            onSelectPlaylist = { playlist ->
+                selectedSongId?.let { viewModel.addSongToPlaylist(it, playlist.id) }
+            },
+            onDismiss = { showPlaylistPicker = false },
+            subtitle = displayTitle.takeIf { it.isNotBlank() },
+            existingPlaylistIds = selectedSongPlaylistIds,
+            actionMessage = playlistActionMessage,
+            dismissLabel = "[ DONE ]"
+        )
     }
 }
 

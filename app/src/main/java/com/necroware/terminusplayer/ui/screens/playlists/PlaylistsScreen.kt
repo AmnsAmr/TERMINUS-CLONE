@@ -71,7 +71,7 @@ fun PlaylistsScreen(
     val account by viewModel.accountInfo.collectAsStateWithLifecycle()
     val quickMixArt by viewModel.quickMixArt.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
-    var showOtherUsers by remember { mutableStateOf(false) }
+    var showOtherUsers by rememberSaveable { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
     var renamePlaylistName by remember { mutableStateOf("") }
@@ -87,7 +87,8 @@ fun PlaylistsScreen(
     val hasOwnPlaylists = remember(customPlaylists, account.username) {
         customPlaylists.any { !isOtherUserPlaylist(it) }
     }
-    val visiblePlaylists = if ((account.isAdmin && showOtherUsers) || !hasOwnPlaylists) customPlaylists
+    val canShowOtherUsers = account.isAdmin || customPlaylists.any(isOtherUserPlaylist)
+    val visiblePlaylists = if ((canShowOtherUsers && showOtherUsers) || !hasOwnPlaylists) customPlaylists
         else customPlaylists.filterNot(isOtherUserPlaylist)
     val sortedPlaylists = remember(visiblePlaylists, playlistSortField, playlistSortAscending) {
         stableSortedList(
@@ -190,16 +191,25 @@ fun PlaylistsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text(if (account.isAdmin && showOtherUsers) "ALL SERVER PLAYLISTS" else "YOUR PLAYLISTS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (canShowOtherUsers && showOtherUsers) "ALL SERVER PLAYLISTS" else "YOUR PLAYLISTS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("${sortedPlaylists.size} playlists", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (account.isAdmin || customPlaylists.any(isOtherUserPlaylist)) {
+                if (canShowOtherUsers) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("OTHER USERS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TerminalToggleButton(checked = showOtherUsers, onToggle = { showOtherUsers = !showOtherUsers })
+                        TerminalToggleButton(
+                            checked = showOtherUsers,
+                            onToggle = {
+                                val next = !showOtherUsers
+                                showOtherUsers = next
+                                if (next) {
+                                    viewModel.refreshRemotePlaylists()
+                                }
+                            }
+                        )
                     }
                 }
             }

@@ -120,6 +120,12 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE serverPlaylistId = :serverId LIMIT 1")
     suspend fun getPlaylistsByServerId(serverId: String): List<PlaylistEntity>
 
+    @Query("SELECT * FROM playlists WHERE ownership = 'SERVER'")
+    suspend fun getServerPlaylists(): List<PlaylistEntity>
+
+    @Query("SELECT playlistId FROM playlist_songs WHERE songId = :songId")
+    fun observePlaylistIdsForSong(songId: String): Flow<List<String>>
+
     @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC, entryId ASC")
     suspend fun getPlaylistMemberships(playlistId: String): List<PlaylistSongEntity>
 
